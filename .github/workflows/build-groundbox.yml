@@ -3,7 +3,7 @@
 name: build-unsigned-ipa-groundbox
 on:
   workflow_dispatch:
-  push:
+    push:
   branches: [ci-alternatives]
 permissions:
   contents: read
