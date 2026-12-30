@@ -4,7 +4,7 @@ name: build-unsigned-ipa-groundbox
 on:
   workflow_dispatch:
   push:
-  branches: [ci-alternatives]
+    branches: [ci-alternatives]
 permissions:
   contents: read
 jobs:
