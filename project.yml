@@ -1,0 +1,105 @@
+# JieJieControl — single app target, free Personal Team signable.
+# Adapted from upstream skydive-ios project.yml with GlideTunnel,
+# SkydiveActivity and WebRTC removed (no Network Extension entitlement,
+# no OpenAI/WebRTC/mic). DeviceHub is fetched pinned by
+# Vendor/skydive-ios/Scripts/bootstrap.py into Vendor/skydive-ios/.build.
+name: JieJieControl
+options:
+  deploymentTarget:
+    iOS: "27.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+packages:
+  CellUse:
+    path: Vendor/skydive-ios
+  CellUseNative:
+    path: Vendor/skydive-ios/Runtime
+  DeviceHubKit:
+    path: Vendor/skydive-ios/.build/devicehub/Packages/DeviceHubKit
+targets:
+  DeviceHubLive:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Vendor/skydive-ios/.build/devicehub/Sources/DeviceHubLive
+    dependencies:
+      - framework: Vendor/skydive-ios/.build/devicehub/Rust/Artifacts/DeviceHubFFI.xcframework
+        embed: false
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubCore
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubClient
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubDiagnostics
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubPersistence
+        link: false
+      - package: DeviceHubKit
+        product: DeviceHubTransport
+        link: false
+    settings:
+      base:
+        DEFINES_MODULE: YES
+        PRODUCT_MODULE_NAME: DeviceHubLive
+        SKIP_INSTALL: YES
+        SWIFT_INSTALL_OBJC_HEADER: NO
+  JieJieControl:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Vendor/skydive-ios/Runtime/Sources/PhoneProbeRouting
+      - path: Vendor/skydive-ios/LICENSE
+        buildPhase: resources
+      - path: Vendor/skydive-ios/NOTICE
+        buildPhase: resources
+      - path: Vendor/skydive-ios/Licenses/DeviceHub-MIT.txt
+        buildPhase: resources
+      - path: Vendor/skydive-ios/.build/devicehub/Licenses
+        buildPhase: resources
+        type: folder
+    dependencies:
+      - target: DeviceHubLive
+        embed: false
+      - framework: Vendor/skydive-ios/.build/devicehub/Rust/Artifacts/DeviceHubFFI.xcframework
+        embed: false
+      - package: CellUseNative
+        product: PhoneProbeCore
+      - package: CellUseNative
+        product: CellUseRuntime
+      - package: CellUse
+      - package: DeviceHubKit
+        product: DeviceHubMedia
+      - package: DeviceHubKit
+        product: DeviceHubCore
+      - package: DeviceHubKit
+        product: DeviceHubClient
+      - package: DeviceHubKit
+        product: DeviceHubDiagnostics
+      - package: DeviceHubKit
+        product: DeviceHubPersistence
+      - package: DeviceHubKit
+        product: DeviceHubTransport
+    settings:
+      base:
+        INFOPLIST_FILE: App/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.jiejiecontrol.app
+        PRODUCT_NAME: JieJieControl
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: App/JieJieBridge.h
+        SUPPORTS_MACCATALYST: NO
+schemes:
+  JieJieControl:
+    build:
+      targets:
+        JieJieControl: all

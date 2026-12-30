@@ -1,0 +1,104 @@
+name: build-unsigned-ipa
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Xcode 27 lives on its own runner image; macos-latest stops at Xcode 26.
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      # Actions pinned to full SHAs (SECURITY-AUDIT.md supply-chain note).
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          rustc --version || true
+          cargo --version || true
+
+      - name: Install XcodeGen and ripgrep
+        run: brew install xcodegen ripgrep
+
+      - name: Rust toolchain (pinned 1.95.0)
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            brew install rustup-init
+            rustup-init -y --profile minimal --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup target add --toolchain 1.95.0 aarch64-apple-ios aarch64-apple-ios-sim
+
+      - name: Bootstrap pinned DeviceHub/idevice (hash-verified)
+        working-directory: Vendor/skydive-ios
+        run: python3 Scripts/bootstrap.py
+
+      - name: Build native FFI xcframework (quick-launch allowlist)
+        working-directory: Vendor/skydive-ios
+        env:
+          RUSTUP_TOOLCHAIN: "1.95.0"
+        run: bash Scripts/build-glide-pairing.sh
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Resolve packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project JieJieControl.xcodeproj -scheme JieJieControl
+
+      - name: Build unsigned (device)
+        run: |
+          xcodebuild \
+            -project JieJieControl.xcodeproj \
+            -scheme JieJieControl \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package and verify unsigned IPA
+        run: |
+          APP=$(find build -name 'JieJieControl.app' -path '*Release-iphoneos*' | head -1)
+          echo "app: $APP"
+          test -n "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry JieJieControl-unsigned.ipa Payload
+          python3 - <<'PY'
+          import plistlib, zipfile
+          with zipfile.ZipFile("JieJieControl-unsigned.ipa") as z:
+              names = z.namelist()
+              assert not any("Tunnel" in n and n.endswith(".appex/Info.plist") for n in names), "tunnel extension embedded"
+              assert not any(n.endswith(".appex/Info.plist") for n in names), "app extension embedded"
+              info = [n for n in names if n.endswith(".app/Info.plist")][0]
+              plist = plistlib.loads(z.read(info))
+              print("bundle id:", plist.get("CFBundleIdentifier"))
+              print("minimum iOS:", plist.get("MinimumOSVersion"))
+              assert plist.get("CFBundleIdentifier") == "com.jiejiecontrol.app"
+              assert "NSMicrophoneUsageDescription" not in plist, "mic permission present"
+          PY
+          shasum -a 256 JieJieControl-unsigned.ipa | tee SHA256SUMS
+          ls -lh JieJieControl-unsigned.ipa
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: JieJieControl-unsigned-ipa
+          path: |
+            JieJieControl-unsigned.ipa
+            SHA256SUMS
+          if-no-files-found: error

@@ -1,0 +1,9 @@
+.build/
+build/
+Payload/
+*.ipa
+SHA256SUMS
+JieJieControl.xcodeproj/
+Vendor/skydive-ios/.build/
+upstream/
+.DS_Store

@@ -1,0 +1,49 @@
+# 底层库安全审查（2026-12-30，纯文本，未运行未构建）
+
+对象（按钉版拉取）：
+- DeviceHub `JaviSoto/device-hub-ios` @ `1fcdfb0a6799b62f05625d0cbb359bec57256b94`
+  （skydive-ios 的 `dependencies.json` 钉版）
+- idevice `jkcoxson/idevice` @ `a64b8867815b3da17b5c927531bdba877e8456ef`
+  （DeviceHub 引导脚本钉版）
+
+## 结论
+
+没发现病毒/木马/窃取/可疑联网迹象，可以接桥。前提见风险点。
+
+## 查了什么
+
+- DeviceHub 295 个文件、idevice 452 个文件，全是源码/文档/配置；
+  二进制只有 DeviceHub 的测试快照 PNG 和 App 图标，idevice 无二进制；
+  无混淆（最长行是许可证文本）、无 base64 载荷（DeviceHub 的
+  `.base64` 是几十字节的视频测试夹具）、无反弹/下载执行/ shell 调用。
+- DeviceHub 不引用相册/通讯录/定位/健康框架；Info.plist 只声明
+  本地网络 + Bonjour 配对服务；entitlements 为空。配对记录存钥匙串，
+  标注仅本机、不云同步。
+- 联网清单：DeviceHub 运行时硬编码域名只有文档/测试用的 example 和
+  构建期 mise 工具链的 api.github.com；诊断上传模块 endpoint 由
+  构建配置注入、公开构建不带、且用户明确同意才上传——我们的构建
+  不要注入这两个键，最好整段不接诊断模块。idevice 唯一对外联网是
+  Apple TSS 签名服务器 `gs.apple.com`（开发者镜像个性化授权，
+  发设备芯片/主板标识给 Apple；DeviceHub 补丁已把 http 改 https
+  并加 https-only 校验）。其余连接都是连设备本身的开发者服务。
+- 引导脚本 `bootstrap_idevice.py`：只从 GitHub 拉钉版 idevice、
+  验补丁 sha256、打补丁、验整棵树 sha256，不对就停（fail closed）；
+  不执行下载的东西、不连其他地址。skydive-ios 的 `bootstrap.py`
+  同理钉版 + 哈希校验，最后才调用这个引导脚本。
+- Rust 依赖走 crates.io + Cargo.lock checksum；DeviceHub 只启用
+  idevice 的 ring / remote_pairing / tunnel_tcp_stack / display_stream /
+  mobile_image_mounter 功能（default-features=false），AFC 文件、
+  备份、恢复等大权限服务不在启用名单里。接桥时保持这个名单，
+  不要顺手开 afc / mobilebackup2 / installation。
+
+## 风险点（接桥时处理）
+
+1. 静态审查只能证明"没发现"，不能证明"绝对没有"。
+2. 构建期供应链：cargo 拉 177 个 crate、CI 装 Rust 工具链，
+   靠 Cargo.lock checksum 兜底；自己的 CI 把 Actions 钉 SHA。
+3. TSS 会把设备标识发给 Apple，这是开发者镜像的正常流程，
+   不是偷数据，但要知道有这一步。
+4. 开发者模式 + 配对钥匙本身就是大权限：蓝/红双开关、控制
+   allowlist（抖音/X/小红书/主屏幕）、禁区硬拦是我们的对冲。
+   主屏幕点按理论上能点开任意 App 图标（用户明确允许点主屏幕），
+   点进禁区后截图和控制都会被拒。

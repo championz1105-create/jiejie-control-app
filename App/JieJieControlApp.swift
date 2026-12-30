@@ -1,0 +1,125 @@
+import Combine
+import SwiftUI
+
+@main
+struct JieJieControlApp: App {
+    @StateObject private var model = AppModel()
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView(model: model)
+        }
+    }
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    let gates = Gates()
+    let keepAlive = KeepAlive()
+    let bridge = BridgeDeviceController()
+    let executor: CommandExecutor
+    let wss: WSSClient
+
+    @Published var cloudURLText: String {
+        didSet { UserDefaults.standard.set(cloudURLText, forKey: "cloud-url") }
+    }
+    @Published var stateBoxURLText: String {
+        didSet { UserDefaults.standard.set(stateBoxURLText, forKey: StateBoxForeground.urlDefaultsKey) }
+    }
+    @Published var stateBoxKeyText = ""
+    @Published var loopbackOK: Bool?
+    @Published var checkingLoopback = false
+
+    private var cancellables: Set<AnyCancellable> = []
+
+    init() {
+        let executor = CommandExecutor(gates: gates, device: bridge)
+        self.executor = executor
+        self.wss = WSSClient(executor: executor, gates: gates)
+        self.cloudURLText = UserDefaults.standard.string(forKey: "cloud-url")
+            ?? "wss://example.invalid/jiejie"
+        self.stateBoxURLText = UserDefaults.standard.string(
+            forKey: StateBoxForeground.urlDefaultsKey) ?? ""
+        // Forward nested observable changes so the dots/status refresh.
+        gates.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        wss.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        bridge.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+    }
+
+    func setSharing(_ on: Bool) {
+        gates.setSharing(on)
+        if on {
+            // Never upload a frame captured while sharing was off.
+            bridge.clearFrame()
+            keepAlive.start()
+        } else {
+            // Cut the picture channel immediately: cancel in-flight
+            // screenshots, tell the cloud, drop keep-alive if control
+            // is also off, and disconnect entirely if both are off.
+            wss.sharingCut()
+            bridge.clearFrame()
+            if !gates.anyOn {
+                keepAlive.stop()
+                wss.disconnect()
+                bridge.disconnect()
+            }
+        }
+        wss.announceState()
+        objectWillChange.send()
+    }
+
+    func setControl(_ on: Bool) {
+        gates.setControl(on)
+        if on {
+            keepAlive.start()
+        } else if !gates.anyOn {
+            keepAlive.stop()
+            wss.disconnect()
+            bridge.disconnect()
+        }
+        wss.announceState()
+        objectWillChange.send()
+    }
+
+    func stopAll() {
+        gates.stopAll()
+        wss.sharingCut()
+        bridge.clearFrame()
+        keepAlive.stop()
+        wss.disconnect()
+        bridge.disconnect()
+        objectWillChange.send()
+    }
+
+    func saveStateBoxKey() {
+        let key = stateBoxKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty {
+            _ = KeychainStore.save(Data(key.utf8), for: .stateBoxKey)
+            stateBoxKeyText = ""
+        }
+        objectWillChange.send()
+    }
+
+    var hasStateBoxKey: Bool { KeychainStore.load(.stateBoxKey) != nil }
+
+    func connect() {
+        guard let url = URL(string: cloudURLText.trimmingCharacters(in: .whitespaces)) else {
+            return
+        }
+        wss.connect(to: url)
+    }
+
+    func checkLoopback() {
+        checkingLoopback = true
+        Task {
+            loopbackOK = await LoopbackProbe.check()
+            checkingLoopback = false
+        }
+    }
+}
