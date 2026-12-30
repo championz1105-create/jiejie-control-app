@@ -1,0 +1,15 @@
+# Codemagic free personal plan: 250 macOS M2 minutes/month, no card.
+# Sign up with GitHub, add this repo, start this workflow on this branch.
+workflows:
+  ios-unsigned:
+    name: JieJieControl unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: 27.3
+    scripts:
+      - name: Build unsigned IPA
+        script: bash ci/build-unsigned.sh
+    artifacts:
+      - JieJieControl-unsigned.ipa
+      - SHA256SUMS

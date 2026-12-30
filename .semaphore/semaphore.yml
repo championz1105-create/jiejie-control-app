@@ -1,0 +1,17 @@
+# Semaphore: $15 free credit/month (~167 macOS minutes at $0.09), no card.
+version: v1.0
+name: JieJieControl unsigned IPA
+agent:
+  machine:
+    type: a2-standard-4
+    os_image: macos-xcode27
+blocks:
+  - name: Build
+    task:
+      jobs:
+        - name: Build unsigned IPA
+          commands:
+            - checkout
+            - bash ci/build-unsigned.sh
+            - artifact push job JieJieControl-unsigned.ipa
+            - artifact push job SHA256SUMS

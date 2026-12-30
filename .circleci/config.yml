@@ -1,0 +1,21 @@
+# CircleCI free plan: 30,000 credits/month = ~150 macOS minutes, no card.
+version: 2.1
+jobs:
+  build-unsigned:
+    macos:
+      xcode: 27.3.0
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Build unsigned IPA
+          command: bash ci/build-unsigned.sh
+          no_output_timeout: 60m
+      - store_artifacts:
+          path: JieJieControl-unsigned.ipa
+      - store_artifacts:
+          path: SHA256SUMS
+workflows:
+  build:
+    jobs:
+      - build-unsigned
