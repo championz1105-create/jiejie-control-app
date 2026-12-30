@@ -1,6 +1,7 @@
 import CellUse
 import CellUseRuntime
 import Combine
+import DeviceHubClient
 import DeviceHubCore
 import DeviceHubLive
 import DeviceHubMedia

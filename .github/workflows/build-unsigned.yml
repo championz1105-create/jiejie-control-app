@@ -30,8 +30,8 @@ jobs:
       - name: Rust toolchain (pinned 1.95.0)
         run: |
           if ! command -v rustup >/dev/null 2>&1; then
-            brew install rustup-init
-            rustup-init -y --profile minimal --no-modify-path
+            brew install rustup
+            export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
