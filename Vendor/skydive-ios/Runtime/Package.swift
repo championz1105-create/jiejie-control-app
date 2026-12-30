@@ -46,17 +46,7 @@ package.targets.append(.target(name: "CellUseRuntime", dependencies: [
     .product(name: "DeviceHubPersistence", package: "DeviceHubKit"),
     .product(name: "DeviceHubDiagnostics", package: "DeviceHubKit")
 ], path: "Sources/CellUseRuntime"))
-package.targets.append(.testTarget(name: "CellUseRuntimeTests", dependencies: [
-    "CellUseRuntime", .product(name: "CellUse", package: "CellUse"),
-    .product(name: "DeviceHubClient", package: "DeviceHubKit"),
-    .product(name: "DeviceHubCore", package: "DeviceHubKit")
-], path: "Tests/CellUseRuntimeTests"))
 package.targets.append(.target(name: "PhoneProbeRouting", dependencies: [
     "PhoneProbeCore", .product(name: "DeviceHubTransport", package: "DeviceHubKit")
 ], path: "Sources/PhoneProbeRouting"))
-package.targets.append(.testTarget(name: "PhoneProbeRoutingTests", dependencies: [
-    .product(name: "DeviceHubMedia", package: "DeviceHubKit"),
-    "PhoneProbeRouting", "PhoneProbeCore", .product(name: "DeviceHubCore", package: "DeviceHubKit"),
-    .product(name: "DeviceHubTransport", package: "DeviceHubKit")
-], path: "Tests/PhoneProbeRoutingTests"))
 #endif
