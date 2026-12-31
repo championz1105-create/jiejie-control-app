@@ -31,6 +31,8 @@ enum StateBoxForeground {
         "rednote": Allowlist.xiaohongshu,
         "RedNote": Allowlist.xiaohongshu,
         "Xiaohongshu": Allowlist.xiaohongshu,
+        "Muse": Allowlist.muse,
+        "Muse from Meta": Allowlist.muse,
         "主屏幕": Allowlist.springboard,
         "Home Screen": Allowlist.springboard,
         "SpringBoard": Allowlist.springboard,
@@ -62,6 +64,7 @@ enum StateBoxForeground {
         "douyin": Allowlist.douyin,
         "x": Allowlist.x,
         "xiaohongshu": Allowlist.xiaohongshu,
+        "muse": Allowlist.muse,
         "springboard": Allowlist.springboard,
         "home": Allowlist.springboard,
     ]
@@ -143,7 +146,7 @@ enum StateBoxForeground {
             // posting fresh null verifies there. A FRESH null (age
             // checked above) is therefore SpringBoard. This does not
             // widen control: home taps still require a calibrated
-            // Douyin/X/Xiaohongshu icon rect + fingerprint match, home
+            // Douyin/X/Xiaohongshu/Muse icon rect + fingerprint match, home
             // swipes are horizontal-mid-screen only, typing is refused.
             bundleId = Allowlist.springboard
         } else if let code = obj["app"] as? String,

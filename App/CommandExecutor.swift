@@ -7,7 +7,7 @@ import Foundation
 /// Permission model (user-set, 2026-12-30):
 /// - Denylist apps (Photos / WeChat / Mail / Wallet / passwords ...):
 ///   cannot even be viewed. No screenshot, no input, no `open` target.
-/// - Allowlist apps (Douyin / X / Xiaohongshu / SpringBoard): the only
+/// - Allowlist apps (Douyin / X / Xiaohongshu / Muse / SpringBoard): the only
 ///   apps that can be viewed (screenshot) or controlled, and the only
 ///   `open` targets.
 /// - Every other app: neither viewed nor controlled. Screenshot and
@@ -102,7 +102,7 @@ final class CommandExecutor {
         // foreground switched meanwhile, so a looser budget is safe.
         let before = try await device.foregroundBundleIdFresh(maxAgeSeconds: 15)
         guard !Denylist.isForbidden(before) else { throw CommandError.forbiddenApp }
-        // Screenshot whitelist: only the four allowlisted apps may be
+        // Screenshot whitelist: only the five allowlisted apps may be
         // viewed. Everything else is refused before capture.
         guard Allowlist.isControllable(before) else { throw CommandError.viewNotAllowedApp }
 
@@ -144,7 +144,7 @@ final class CommandExecutor {
         // `open` does not require the foreground to be allowlisted:
         // launching an allowlisted app injects nothing into whatever
         // is currently on screen, and requiring a fresh foreground
-        // signal would block opening Douyin/X/Xiaohongshu from the
+        // signal would block opening an allowlisted app from the
         // home screen or any other app. Target is still allowlist-only
         // (checked above) and the control gate still applies.
         // tap/swipe/type keep the full foreground check.
@@ -174,7 +174,7 @@ final class CommandExecutor {
         case "tap":
             let (x, y) = try coords(cmd.x, cmd.y)
             if foreground == Allowlist.springboard {
-                // Home screen: tap only calibrated Douyin/X/Xiaohongshu
+                // Home screen: tap only calibrated Douyin/X/Xiaohongshu/Muse
                 // icons, re-verified against a fresh frame. Anything
                 // else is refused AND cuts the control gate, so a
                 // mis-aimed tap cannot be retried into another app.

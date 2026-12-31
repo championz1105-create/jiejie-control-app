@@ -15,8 +15,8 @@
   checksum。Swift 依赖 exact 版本（无 Package.resolved，残余风险）。
 
 ## 权限越界
-- 控制只抖音/X/小红书/主屏幕（allowlist 写死）；open 目标同名单，
-  Rust 快速启动固定 1/2/3 三个目标，不接受云端 bundle id。
+- 控制只抖音/X/小红书/Muse/主屏幕（allowlist 写死）；open 目标同名单，
+  Rust 快速启动固定 1/2/3/4 四个目标，不接受云端 bundle id。
 - 禁区（相册/微信/邮件/钱包/密码/设置/短信/电话）连看都不行；
   前台未知/状态盒信号 >12s 一律拒（fail closed）。
 - 蓝红双开关独立默认关；关蓝点清缓存帧+取消在飞截图+通知云端，
@@ -27,7 +27,7 @@
 - idevice 功能名单维持上游：ring/remote_pairing/tunnel_tcp_stack/
   display_stream/mobile_image_mounter，未开 afc/backup/installation。
   快速启动用 core_device appservice（display_stream 已含
-  core_device），只 launch 固定三 App，不 uninstall/发信号。
+  core_device），只 launch 固定四 App，不 uninstall/发信号。
 
 ## Bug 检查（逐项）
 - 截图帧新鲜度 ≤2s，超时 3s 报错不挂死；帧等待者断开/关共享时

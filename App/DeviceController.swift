@@ -29,7 +29,7 @@ protocol DeviceController: AnyObject {
     func swipe(x: Double, y: Double, x2: Double, y2: Double, durationMs: Int) async throws
     func typeText(_ text: String) async throws
     func openApp(bundleId: String) async throws
-    /// Fingerprint the given home-screen icon rects (Douyin/X/Xiaohongshu
+    /// Fingerprint the given home-screen icon rects (Douyin/X/Xiaohongshu/Muse
     /// only) from the current frame and store the calibration.
     func calibrateHomeIcons(_ icons: [IconRect]) async throws
     /// Home-screen tap gate: returns the bundle id only when (x,y) is

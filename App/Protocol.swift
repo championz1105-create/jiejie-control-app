@@ -10,7 +10,7 @@ import Foundation
 ///   {"id":"4","type":"type","text":"hello"}
 ///   {"id":"5","type":"open","bundleId":"com.ss.iphone.ugc.Aweme"}
 ///   {"id":"6","type":"calibrate","icons":[{bundleId,x,y,w,h}...]}
-///        home-screen icon rects (normalized) for Douyin/X/Xiaohongshu only;
+///        home-screen icon rects (normalized) for Douyin/X/Xiaohongshu/Muse only;
 ///        the app fingerprints each rect from the current frame and later
 ///        refuses home-screen taps anywhere else (and cuts control).
 ///

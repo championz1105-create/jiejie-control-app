@@ -126,7 +126,7 @@ struct ContentView: View {
                     }
                 }
 
-                Text("权限写死：只能看和控制抖音、X、小红书和主屏幕；其他 App 连看都不行，也不能点按滑动打字。禁区硬拦：相册、微信、邮件、钱包、密码类 App 连看都不行。配对钥匙只存钥匙串。")
+                Text("权限写死：只能看和控制抖音、X、小红书、Muse 和主屏幕；其他 App 连看都不行，也不能点按滑动打字。禁区硬拦：相册、微信、邮件、钱包、密码类 App 连看都不行。配对钥匙只存钥匙串。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

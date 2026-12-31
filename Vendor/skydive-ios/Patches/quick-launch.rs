@@ -55,6 +55,7 @@ mod quick_launch {
             1 => "com.ss.iphone.ugc.Aweme",
             2 => "com.atebits.Tweetie2",
             3 => "com.xingin.discover",
+            4 => "com.facebook.hatch",
             _ => return 0,
         };
         let Ok(mut slot) = SLOT.lock() else { return 0 };
@@ -147,22 +148,22 @@ mod quick_launch {
         rt.block_on(async {
             let id = skydive_launch_begin(3);
             tokio::time::timeout(Duration::from_millis(50), WAKE.notified()).await.unwrap();
-            assert_eq!(owner.next(), Some((id, "com.apple.Maps")));
+            assert_eq!(owner.next(), Some((id, "com.xingin.discover")));
             finish(id, 1);
             assert!(skydive_launch_ms(id, false) >= 0 && skydive_launch_ms(id, true) >= 0);
             skydive_launch_poll(id, true);
         });
-        assert_eq!(skydive_launch_begin(4), 0);
+        assert_eq!(skydive_launch_begin(5), 0);
         let first = skydive_launch_begin(1);
         assert_ne!(first, 0);
         assert_eq!(skydive_launch_begin(2), 0);
-        assert_eq!(owner.next(), Some((first, "com.apple.mobiletimer")));
+        assert_eq!(owner.next(), Some((first, "com.ss.iphone.ugc.Aweme")));
         assert_eq!(owner.next(), None);
         skydive_launch_poll(first, true);
         let second = skydive_launch_begin(2);
         finish(first, 1);
         assert_eq!(skydive_launch_poll(second, false), 0);
-        assert_eq!(owner.next(), Some((second, "com.spotify.client")));
+        assert_eq!(owner.next(), Some((second, "com.atebits.Tweetie2")));
         finish(second, 1);
         assert_eq!(skydive_launch_poll(second, false), 1);
         drop(owner);

@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
 /// - Screenshot: newest frame from the paired screenshot service.
 /// - Tap / swipe / type: HID injection via PhoneInputDelivery +
 ///   CellUseRuntime.nativeCommand, coordinates normalized [0,1).
-/// - Open app: fixed-target quick launch only (Douyin / X / Xiaohongshu,
+/// - Open app: fixed-target quick launch only (Douyin / X / Xiaohongshu / Muse,
 ///   patched in Vendor Patches/quick-launch.rs; no caller-supplied bundle
 ///   id reaches Rust) and Home button for SpringBoard. Anything else is
 ///   refused here too, on top of CommandExecutor's allowlist.
@@ -293,13 +293,14 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
             catch { throw CommandError.hidSendFailed }
             return
         }
-        // Fixed targets only; the Rust side maps 1/2/3 to the allowlist
+        // Fixed targets only; the Rust side maps 1/2/3/4 to the allowlist
         // and accepts no caller-supplied bundle id.
         let target: UInt32
         switch bundleId {
         case Allowlist.douyin: target = 1
         case Allowlist.x: target = 2
         case Allowlist.xiaohongshu: target = 3
+        case Allowlist.muse: target = 4
         default: throw CommandError.controlNotAllowedTarget
         }
         guard skydive_launch_available() else {
@@ -392,21 +393,38 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     }
 
     func calibrateHomeIcons(_ icons: [IconRect]) async throws {
-        let allowed: Set<String> = [Allowlist.douyin, Allowlist.x, Allowlist.xiaohongshu]
-        guard !icons.isEmpty, icons.count <= 3,
-              icons.allSatisfy({ allowed.contains($0.bundleId)
-                  && (0...1).contains($0.x) && (0...1).contains($0.y)
-                  && $0.w > 0.02 && $0.w < 0.4 && $0.h > 0.02 && $0.h < 0.4
-                  && $0.x + $0.w <= 1.01 && $0.y + $0.h <= 1.01 })
+        let allowed: Set<String> = [
+            Allowlist.douyin, Allowlist.x, Allowlist.xiaohongshu, Allowlist.muse,
+        ]
+        func valid(_ icon: IconRect) -> Bool {
+            allowed.contains(icon.bundleId)
+                && (0...1).contains(icon.x) && (0...1).contains(icon.y)
+                && icon.w > 0.02 && icon.w < 0.4 && icon.h > 0.02 && icon.h < 0.4
+                && icon.x + icon.w <= 1.01 && icon.y + icon.h <= 1.01
+        }
+        guard !icons.isEmpty, icons.count <= allowed.count,
+              Set(icons.map(\.bundleId)).count == icons.count,
+              icons.allSatisfy(valid)
         else { throw CommandError.invalidCoordinates }
         let frame = try await freshFrame()
-        var stored: [StoredIcon] = []
+        // Merge by bundle id: calibrating one icon (e.g. adding Muse)
+        // must not erase the icons calibrated earlier. Stored entries
+        // are re-validated against the same allowlist/rect rules and
+        // dropped if they no longer pass.
+        var byBundleId: [String: StoredIcon] = [:]
+        if let data = UserDefaults.standard.data(forKey: Self.homeIconsDefaultsKey),
+           let existing = try? JSONDecoder().decode([StoredIcon].self, from: data) {
+            for entry in existing where valid(entry.rect) && entry.fingerprint.count == 8 * 8 * 4 {
+                byBundleId[entry.rect.bundleId] = entry
+            }
+        }
         for icon in icons {
             guard let print = Self.rectFingerprint(frame.image, rect: icon) else {
                 throw CommandError.deviceUnavailable
             }
-            stored.append(StoredIcon(rect: icon, fingerprint: Data(print)))
+            byBundleId[icon.bundleId] = StoredIcon(rect: icon, fingerprint: Data(print))
         }
+        let stored = byBundleId.values.sorted { $0.rect.bundleId < $1.rect.bundleId }
         let data = try JSONEncoder().encode(stored)
         UserDefaults.standard.set(data, forKey: Self.homeIconsDefaultsKey)
     }
