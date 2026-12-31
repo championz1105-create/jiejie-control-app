@@ -60,17 +60,15 @@ final class CommandExecutor {
         guard let fg = try? await device.foregroundBundleId(maxAgeSeconds: 15),
               !Denylist.isForbidden(fg), Allowlist.isControllable(fg)
         else { return nil }
-        // After-capture switch check runs concurrently with encode so
-        // it adds no serial latency; the 0.7s verdict cache bounds box
-        // fetches while the 15s freshness budget still fails closed.
-        async let afterFetch = device.foregroundBundleId(maxAgeSeconds: 15)
         let jpeg: Data
         do {
             guard let changed = try await device.changedFrameJPEG() else { return nil }
             jpeg = changed
         } catch { return nil }
+        // After-capture switch check; the 0.7s verdict cache keeps it
+        // near-free while the 15s freshness budget still fails closed.
         guard gates.sharingOn, gates.sharingGeneration == generation,
-              let after = try? await afterFetch,
+              let after = try? await device.foregroundBundleId(maxAgeSeconds: 15),
               !Denylist.isForbidden(after), Allowlist.isControllable(after)
         else { return nil }
         return FrameEvent(foregroundBundleId: after,

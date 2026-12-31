@@ -12,6 +12,7 @@ import Foundation
 ///
 /// Config: state-box base URL in UserDefaults (set in the UI), key in
 /// the Keychain. Nothing is hardcoded; a fresh install knows nothing.
+@MainActor
 enum StateBoxForeground {
     static let urlDefaultsKey = "statebox-url"
 
@@ -75,12 +76,11 @@ enum StateBoxForeground {
     // that landed during encode.
     private struct CachedVerdict { let bundleId: String; let verifyAt: Date; let fetchedAt: Date }
     private static var cached: CachedVerdict?
-    private static let cacheLock = NSLock()
 
     static func currentBundleId(maxAgeSeconds: Double,
                                 allowCache: Bool = true) async throws -> String {
         if allowCache {
-            cacheLock.lock(); let hit = cached; cacheLock.unlock()
+            let hit = cached
             if let hit, Date().timeIntervalSince(hit.fetchedAt) <= 0.7,
                Date().timeIntervalSince(hit.verifyAt) <= maxAgeSeconds {
                 return hit.bundleId
@@ -152,9 +152,7 @@ enum StateBoxForeground {
         } else {
             throw CommandError.foregroundUnknown
         }
-        cacheLock.lock()
         cached = CachedVerdict(bundleId: bundleId, verifyAt: verifyAt, fetchedAt: Date())
-        cacheLock.unlock()
         return bundleId
     }
 
