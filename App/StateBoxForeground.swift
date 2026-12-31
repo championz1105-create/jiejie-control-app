@@ -126,7 +126,7 @@ enum StateBoxForeground {
     private static func fetchVerdict() async throws -> (bundleId: String, verifyAt: Date) {
         guard let urlText = UserDefaults.standard.string(forKey: urlDefaultsKey),
               let base = URL(string: urlText.trimmingCharacters(in: .whitespaces)),
-              base.scheme == "https",
+              base.scheme == "https", base.host == LockedHosts.stateBox,
               let keyData = KeychainStore.load(.stateBoxKey),
               let key = String(data: keyData, encoding: .utf8), !key.isEmpty
         else { throw CommandError.stateBoxUnconfigured }
@@ -226,5 +226,28 @@ enum StateBoxForeground {
             return iso.date(from: text)
         }
         return nil
+    }
+}
+
+
+extension StateBoxForeground {
+    struct Health {
+        let bundleId: String?
+        let verifyAgeSeconds: Double?
+        let error: String?
+    }
+
+    /// Health-page snapshot: last verdict + age, never throws.
+    static func health() async -> Health {
+        do {
+            let fetched = try await fetchVerdict()
+            return Health(bundleId: fetched.bundleId,
+                          verifyAgeSeconds: Date().timeIntervalSince(fetched.verifyAt),
+                          error: nil)
+        } catch let e as CommandError {
+            return Health(bundleId: nil, verifyAgeSeconds: nil, error: e.rawValue)
+        } catch {
+            return Health(bundleId: nil, verifyAgeSeconds: nil, error: "unknown")
+        }
     }
 }

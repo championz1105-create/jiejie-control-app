@@ -36,6 +36,9 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     @Published private(set) var ready = false
     @Published private(set) var deviceChoices: [(id: String, name: String)] = []
     @Published private(set) var isPairing = false
+    /// True while a connect/pair attempt or live session exists, so
+    /// gate-on auto-connect does not stack attempts.
+    @Published private(set) var connectionActive = false
     /// AppModel uses this to hold background keep-alive during pairing
     /// independently of the sharing/control gates.
     var onPairingChange: ((Bool) -> Void)?
@@ -71,8 +74,16 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     func connect() {
         prepareIfNeeded()
         pairingCode = nil
+        connectionActive = true
         statusLine = "连着…"
         connection?.connect()
+    }
+
+    /// Gate turned on: connect the phone session if not already
+    /// ready/connecting. Pairing is never started automatically.
+    func connectIfNeeded() {
+        guard !ready, !connectionActive else { return }
+        connect()
     }
 
     func pair() {
@@ -80,6 +91,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         // Never show a stale code from a previous round: clear it before
         // the new session emits its own code.
         pairingCode = nil
+        connectionActive = true
         setPairing(true)
         statusLine = "配对中，去设置-隐私与安全性-开发者模式选 Pair with JieJie"
         connection?.pair()
@@ -99,6 +111,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     func disconnect() {
         pairingCode = nil
         setPairing(false)
+        connectionActive = false
         ready = false
         latestFrame = nil
         resumeWaiters(throwing: CommandError.noSession)
@@ -117,12 +130,12 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     private func apply(_ state: PhoneConnectionState) {
         switch state {
         case .idle:
-            pairingCode = nil; setPairing(false)
+            pairingCode = nil; setPairing(false); connectionActive = false
             ready = false; statusLine = "手机还没连"
         case .startingTunnel:
             statusLine = "找手机中…（回环要开着）"
         case .pairingRequired:
-            pairingCode = nil; setPairing(false)
+            pairingCode = nil; setPairing(false); connectionActive = false
             ready = false; statusLine = "还没配对，点配对"
         case .pairing(let code):
             pairingCode = code
@@ -137,7 +150,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         case .ready:
             ready = true; pairingCode = nil; setPairing(false); statusLine = "手机连上了，能截图能点按"
         case .needsAction(let issue):
-            pairingCode = nil; setPairing(false)
+            pairingCode = nil; setPairing(false); connectionActive = false
             ready = false; statusLine = Self.describe(issue)
         case .stopping:
             pairingCode = nil; setPairing(false)
@@ -222,35 +235,45 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
                                                      allowCache: false)
     }
 
-    func screenshot(full: Bool) async throws -> (data: Data, isJPEG: Bool) {
+    func screenshot(full: Bool, crop: CropRect?) async throws -> (data: Data, isJPEG: Bool) {
         let frame = try await freshFrame()
         // Encode off the main actor: JPEG/PNG work must not stall HID
         // delivery or the UI (phone-lag fix). CGImage is immutable.
         let box = ImageBox(frame.image)
         let data = await Task.detached(priority: .userInitiated) {
-            full ? Self.encodePNG(box.image) : Self.encodeScaledJPEG(box.image)
+            if let crop {
+                return Self.encodeCropJPEG(box.image, crop: crop)
+            }
+            return full ? Self.encodePNG(box.image)
+                        : Self.encodeScaledJPEG(box.image, scale: 0.5, quality: 0.84)
         }.value
         guard let data else { throw CommandError.deviceUnavailable }
-        return (data, !full)
+        return (data, crop != nil || !full)
     }
 
-    /// Scaled JPEG of the newest frame, nil when unchanged (static
-    /// dedupe by 16x16 luma fingerprint). Video pages change every
-    /// frame and pass through at the caller's 1fps cap; still pages
-    /// (home screen, paused video) are not re-pushed.
-    func changedFrameJPEG() async throws -> Data? {
+    /// Scaled JPEG of the newest frame at the caller's adaptive
+    /// profile, nil when unchanged since the last ACKED frame
+    /// (16x16 luma fingerprint). force re-encodes unchanged pictures
+    /// for the sharp settle frame. Fingerprint commits on ack only.
+    func changedFrameJPEG(scale: Double, quality: Double, force: Bool)
+        async throws -> (jpeg: Data, fingerprint: [UInt8])? {
         let frame = try await freshFrame()
         let box = ImageBox(frame.image)
         let last = lastPushedFingerprint
         let result = await Task.detached(priority: .userInitiated) {
-            Self.processSharingFrame(box.image, last: last)
+            Self.processSharingFrame(box.image, last: last,
+                                     scale: scale, quality: quality,
+                                     force: force)
         }.value
         guard let print = result.fingerprint else {
             throw CommandError.deviceUnavailable
         }
         guard let jpeg = result.jpeg else { return nil }  // unchanged
-        lastPushedFingerprint = print
-        return jpeg
+        return (jpeg, print)
+    }
+
+    func commitPushedFingerprint(_ fingerprint: [UInt8]) {
+        lastPushedFingerprint = fingerprint
     }
 
     private struct SharingFrameResult: Sendable {
@@ -259,20 +282,41 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     }
 
     private nonisolated static func processSharingFrame(
-        _ image: CGImage, last: [UInt8]?
+        _ image: CGImage, last: [UInt8]?,
+        scale: Double, quality: Double, force: Bool
     ) -> SharingFrameResult {
         guard let print = fingerprint(image, side: 16) else {
             return SharingFrameResult(fingerprint: nil, jpeg: nil)
         }
-        if let last, meanAbsDiff(last, print) < 1.5 {
+        if !force, let last, meanAbsDiff(last, print) < 1.5 {
             return SharingFrameResult(fingerprint: print, jpeg: nil)
         }
-        return SharingFrameResult(fingerprint: print,
-                                  jpeg: encodeScaledJPEG(image))
+        return SharingFrameResult(
+            fingerprint: print,
+            jpeg: encodeScaledJPEG(image, scale: scale, quality: quality))
     }
 
     func tap(x: Double, y: Double) async throws {
         try await deliver(.tap(x: x, y: y))
+    }
+
+    func longPress(x: Double, y: Double, durationMs: Int) async throws {
+        let hold = min(max(Double(durationMs) / 1000, 0.3), 3.0)
+        try await deliverGesture { send in
+            try await send(.touch(x: x, y: y, phase: .began))
+            try await Task.sleep(for: .seconds(hold))
+            try Task.checkCancellation()
+            try await send(.touch(x: x, y: y, phase: .ended))
+        }
+    }
+
+    func doubleTap(x: Double, y: Double) async throws {
+        try await deliverGesture { send in
+            try await send(.tap(x: x, y: y))
+            try await Task.sleep(for: .milliseconds(90))
+            try Task.checkCancellation()
+            try await send(.tap(x: x, y: y))
+        }
     }
 
     func swipe(x: Double, y: Double, x2: Double, y2: Double, durationMs: Int) async throws {
@@ -351,17 +395,68 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         guard connection?.hasSession == true else {
             throw CommandError.noSession
         }
-        // Each waiter owns its timeout: one waiter's expiry must not
-        // kill another waiter's pending frame (sharing pusher vs tap).
+        // Each waiter owns its timeout AND its cancellation: a cut
+        // gate wakes the waiter at once instead of hanging to the
+        // 3s frame timeout, and one waiter's expiry never kills
+        // another waiter's pending frame.
         let id = UUID()
-        return try await withCheckedThrowingContinuation { cont in
-            frameWaiters[id] = cont
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(3))
-                guard let self, let waiter = self.frameWaiters.removeValue(forKey: id)
-                else { return }
-                waiter.resume(throwing: CommandError.frameTimeout)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                frameWaiters[id] = cont
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(3))
+                    guard let self,
+                          let waiter = self.frameWaiters.removeValue(forKey: id)
+                    else { return }
+                    waiter.resume(throwing: CommandError.frameTimeout)
+                }
             }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let waiter = self.frameWaiters.removeValue(forKey: id)
+                else { return }
+                waiter.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    /// Bounded custom gesture (long press / double tap) over the same
+    /// HID path and context checks as deliver(). Release-all on any
+    /// failure or cancellation; never replayed.
+    private func deliverGesture(
+        _ body: @MainActor (@MainActor (PhoneInputEvent) async throws -> Void) async throws -> Void
+    ) async throws {
+        guard let connection, connection.hasSession else {
+            throw CommandError.noSession
+        }
+        guard connection.inputReady else { throw CommandError.inputNotReady }
+        let frame = try await freshFrame(maxAge: 2)
+        let width = frame.image.width
+        let height = frame.image.height
+        func send(_ event: PhoneInputEvent) async throws {
+            guard let connection = self.connection, connection.hasSession else {
+                throw CommandError.noSession
+            }
+            guard let latest = self.latestFrame,
+                  latest.image.width == width, latest.image.height == height,
+                  Date().timeIntervalSince(latest.metadata.receivedAt) <= 5
+            else { throw CommandError.deliveryContextChanged }
+            do {
+                try await connection.send(
+                    CellUseRuntime.nativeCommand(event, width: width, height: height))
+            } catch let issue as PhoneSetupIssue where issue == .inputUnavailable {
+                throw CommandError.inputNotReady
+            } catch let e as CommandError { throw e }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw CommandError.hidSendFailed }
+        }
+        do {
+            try Task.checkCancellation()
+            try await body(send)
+        } catch {
+            try? await send(.releaseAll)
+            throw error
         }
     }
 
@@ -475,12 +570,14 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
 
     // MARK: - Image helpers
 
-    /// 0.5x JPEG q0.84: titles/icons/buttons stay clear, bytes drop
-    /// from ~1.7MB PNG to ~130KB, so frames cross the cloud faster.
-    /// Full-size PNG remains available via quality:"full" for small text.
-    private nonisolated static func encodeScaledJPEG(_ image: CGImage) -> Data? {
-        let width = max(1, image.width / 2)
-        let height = max(1, image.height / 2)
+    /// Scaled JPEG at an adaptive profile (scale/quality chosen by
+    /// link RTT and motion in WSSClient). Full-size PNG remains
+    /// available via quality:"full" for small text.
+    private nonisolated static func encodeScaledJPEG(
+        _ image: CGImage, scale: Double, quality: Double
+    ) -> Data? {
+        let width = max(1, Int(Double(image.width) * scale))
+        let height = max(1, Int(Double(image.height) * scale))
         guard let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -489,14 +586,32 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         guard let scaled = context.makeImage() else { return nil }
+        return encodeJPEG(scaled, quality: quality)
+    }
+
+    /// Local zoom: crop region at native resolution, JPEG q0.92.
+    private nonisolated static func encodeCropJPEG(
+        _ image: CGImage, crop: CropRect
+    ) -> Data? {
+        let rect = CGRect(
+            x: crop.x * Double(image.width), y: crop.y * Double(image.height),
+            width: crop.w * Double(image.width),
+            height: crop.h * Double(image.height))
+        guard let cropped = image.cropping(to: rect) else { return nil }
+        return encodeJPEG(cropped, quality: 0.92)
+    }
+
+    private nonisolated static func encodeJPEG(
+        _ image: CGImage, quality: Double
+    ) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
                 data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)
         else { return nil }
         let options: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: 0.84
+            kCGImageDestinationLossyCompressionQuality: quality
         ]
-        CGImageDestinationAddImage(destination, scaled, options as CFDictionary)
+        CGImageDestinationAddImage(destination, image, options as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return data as Data
     }

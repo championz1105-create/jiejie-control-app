@@ -30,6 +30,9 @@ final class AppModel: ObservableObject {
     @Published var wssTokenText = ""
     @Published var loopbackOK: Bool?
     @Published var checkingLoopback = false
+    @Published var healthForeground: String?
+    @Published var healthVerifyAge: Double?
+    @Published var healthError: String?
 
     private var cancellables: Set<AnyCancellable> = []
 
@@ -37,10 +40,15 @@ final class AppModel: ObservableObject {
         let executor = CommandExecutor(gates: gates, device: bridge)
         self.executor = executor
         self.wss = WSSClient(executor: executor, gates: gates, device: bridge)
-        self.cloudURLText = UserDefaults.standard.string(forKey: "cloud-url")
-            ?? "wss://example.invalid/jiejie"
-        self.stateBoxURLText = UserDefaults.standard.string(
-            forKey: StateBoxForeground.urlDefaultsKey) ?? ""
+        // Hosts are locked to our own cloud/state box; a stored
+        // foreign URL from an older build is replaced, not used.
+        let storedCloud = UserDefaults.standard.string(forKey: "cloud-url")
+        self.cloudURLText = (storedCloud.flatMap(URL.init(string:))?.host
+            == LockedHosts.cloud) ? storedCloud! : LockedHosts.cloudURL
+        let storedBox = UserDefaults.standard.string(
+            forKey: StateBoxForeground.urlDefaultsKey)
+        self.stateBoxURLText = (storedBox.flatMap(URL.init(string:))?.host
+            == LockedHosts.stateBox) ? storedBox! : LockedHosts.stateBoxURL
         // Forward nested observable changes so the dots/status refresh.
         gates.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -67,6 +75,9 @@ final class AppModel: ObservableObject {
             // Never upload a frame captured while sharing was off.
             bridge.clearFrame()
             keepAlive.start()
+            // 开圈自动连: cloud + phone session, no extra taps.
+            wss.connectIfNeeded()
+            bridge.connectIfNeeded()
         } else {
             // Cut the picture channel immediately: cancel in-flight
             // screenshots, tell the cloud, drop keep-alive if control
@@ -87,6 +98,8 @@ final class AppModel: ObservableObject {
         gates.setControl(on)
         if on {
             keepAlive.start()
+            wss.connectIfNeeded()
+            bridge.connectIfNeeded()
         } else {
             // Cut input immediately: cancel in-flight tap/swipe/type/open.
             wss.controlCut()
@@ -138,6 +151,16 @@ final class AppModel: ObservableObject {
             return
         }
         wss.connect(to: url)
+    }
+
+    func refreshHealth() {
+        Task {
+            let h = await StateBoxForeground.health()
+            healthForeground = h.bundleId
+            healthVerifyAge = h.verifyAgeSeconds
+            healthError = h.error
+        }
+        checkLoopback()
     }
 
     func checkLoopback() {

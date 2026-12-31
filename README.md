@@ -20,7 +20,7 @@ skydive-ios 骨架（`Vendor/skydive-ios/`，Apache-2.0，钉版
   主屏幕 Home 键；其他目标一律拒。
 - 前台识别：开发者服务栈认不出前台 App，靠现有 Shortcuts 心跳
   状态盒（`App/StateBoxForeground.swift`，URL 在 App 里填、钥匙
-  存钥匙串）。信号过期或没填就拒绝截图和点按，不猜。v6：断线自动重连、推帧自适应、编码移出主线程、滑动按截止时间走步。
+  存钥匙串）。信号过期或没填就拒绝截图和点按，不猜。心跳自动化触发名单须含抖音/X/小红书/Muse，进 Muse 没心跳信号会过期被拒。v7：二进制帧+ack 背压、自适应画质、ping 防崩、重连 jitter+网络切换感知、开圈自动连、长按/双击、局部放大、分段计时、主机锁死、健康页。
   截图同样只限抖音/X/小红书/Muse/主屏幕（白名单），其他 App 连看都不行；
   `open` 不要求前台在名单内，可从任意 App 打开名单内 App。
 - 诊断上传不接：上游默认记录器只在内存、uploader 直接报错、
@@ -29,9 +29,7 @@ skydive-ios 骨架（`Vendor/skydive-ios/`，Apache-2.0，钉版
   （相册/微信/邮件/钱包/密码等连看都不行）维持不变。关蓝点清
   缓存帧，关红点拒一切操作，两关全关断 WSS+断手机会话+停保活。
 
-还没真机验：首次配对、开发者镜像、回环软件配置、后台保活被杀
-概率、状态盒字段对接。云端地址仍占位 `wss://example.invalid/jiejie`，
-App 内可配。
+云端/状态盒地址锁死我们自己的 workers.dev 主机，改别的连不上。
 
 ## 怎么编（GitHub Actions，Xcode 27）
 
@@ -59,8 +57,8 @@ App 内可配。
 ## 回环怎么配（外部软件提供 10.7.0.1）
 
 LocalDevVPN 已被 Apple 从 App Store 下架（以前下过可在已购项目重下）。
-替代：sing-box MT / Clash Mi / WireGuard 等带 packet tunnel 的
-App Store 应用，配一条回环反射：
+用 Clash Mi（App Store 版支持 tun.loopback-address；sing-box 商店版
+回环不可用，不要装），导入 Loopback 配置：
 
 - tun 地址 `10.7.0.2/30`，把 `10.7.0.1` 反射回本机；
 - **不要开 auto_route**（会劫持全机路由和 DNS）；
@@ -72,8 +70,9 @@ App Store 应用，配一条回环反射：
 ## 云端协议
 
 见 `App/Protocol.swift` 顶部注释。云端下发
-`screenshot/tap/swipe/type/open`，App 回 `result`（含前台 bundle id、
-截图 PNG base64 或明确的拒绝原因：`sharing_off` / `control_off` /
+`screenshot（含 crop 局部放大）/tap/longpress/doubletap/swipe/type/open/calibrate`，
+帧与截图结果走二进制 WebSocket（无 base64），App 回 `result`（含前台
+bundle id、分段计时 timingsMs 或明确的拒绝原因：`sharing_off` / `control_off` /
 `forbidden_app` / `forbidden_target` / `control_not_allowed_app` /
 `control_not_allowed_target` / `device_unavailable` 等）。
 坐标归一化 [0,1)，左上原点。打字暂时只支持可打印 ASCII

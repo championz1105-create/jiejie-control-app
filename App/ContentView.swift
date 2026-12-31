@@ -57,7 +57,7 @@ struct ContentView: View {
                     ForEach(model.bridge.deviceChoices, id: \.id) { device in
                         Button("连 \(device.name)") { model.bridge.connect(deviceID: device.id) }
                     }
-                    Text("先开回环软件（sing-box 等，10.7.0.1），开发者模式要开。配对钥匙只存手机钥匙串。")
+                    Text("先开 Clash Mi 回环（10.7.0.1），开发者模式要开。配对钥匙只存手机钥匙串。sing-box 商店版回环不可用，别装。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -75,7 +75,7 @@ struct ContentView: View {
                             .textFieldStyle(.roundedBorder)
                         Button("存钥匙") { model.saveStateBoxKey() }
                     }
-                    Text("认前台靠心跳状态盒，没填或信号旧就拒绝截图和点按，不猜。")
+                    Text("认前台靠心跳状态盒，没填或信号旧就拒绝截图和点按，不猜。心跳自动化要把抖音、X、小红书、Muse 都加进去，不然进 Muse 信号会过期被拒。地址锁死我们自己的状态盒。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -93,7 +93,7 @@ struct ContentView: View {
                         }
                         .disabled(model.checkingLoopback)
                     }
-                    Text("先开外部回环软件（sing-box 等），再点自证。通了才连得上手机自己的开发者服务。")
+                    Text("先开 Clash Mi 并连上 Loopback 配置，再点自证。通了才连得上手机自己的开发者服务。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -111,7 +111,7 @@ struct ContentView: View {
                             .textFieldStyle(.roundedBorder)
                         Button("存 token") { model.saveWssToken() }
                     }
-                    Text("token 只存手机钥匙串，连接时带上；没存也能连，云端要自己验。")
+                    Text("token 只存手机钥匙串，连接时带上。地址锁死我们自己的云端，改别的连不上。开蓝圈或红圈会自动连云端和手机。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     HStack {
@@ -126,6 +126,26 @@ struct ContentView: View {
                     }
                 }
 
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("健康")
+                        .font(.headline)
+                    healthRow("版本", Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
+                    healthRow("蓝圈/红圈", "\(model.gates.sharingOn ? "蓝开" : "蓝关") · \(model.gates.controlOn ? "红开" : "红关")")
+                    healthRow("手机会话", model.bridge.ready ? "就绪" : model.bridge.statusLine)
+                    healthRow("点按就绪", model.bridge.diagnostics.inputReady ? "是" : "否")
+                    healthRow("画面年龄", model.bridge.diagnostics.frameAgeSeconds.map { String(format: "%.1f 秒", $0) } ?? "无画面")
+                    healthRow("云端", model.wss.connected ? "已连接" : model.wss.statusLine)
+                    healthRow("云端 ping", model.wss.lastPingRttMs.map { "\($0) ms" } ?? "还没测")
+                    healthRow("推帧往返", model.wss.frameAckRttMs.map { "\($0) ms" } ?? "还没推")
+                    healthRow("已推帧/丢旧帧", "\(model.wss.framesPushed) / \(model.wss.framesDroppedStale)")
+                    healthRow("重连次数", "\(model.wss.reconnects)")
+                    healthRow("回环", loopbackText)
+                    healthRow("保活", model.keepAlive.running ? "开着" : "关着")
+                    healthRow("心跳前台", model.healthForeground ?? model.healthError ?? "还没查")
+                    healthRow("心跳年龄", model.healthVerifyAge.map { String(format: "%.0f 秒", $0) } ?? "—")
+                    Button("刷新健康") { model.refreshHealth() }
+                }
+
                 Text("权限写死：只能看和控制抖音、X、小红书、Muse 和主屏幕；其他 App 连看都不行，也不能点按滑动打字。禁区硬拦：相册、微信、邮件、钱包、密码类 App 连看都不行。配对钥匙只存钥匙串。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -135,7 +155,16 @@ struct ContentView: View {
             }
             .padding(.horizontal, 24)
         }
-        .onAppear { model.checkLoopback() }
+        .onAppear { model.refreshHealth() }
+    }
+
+    private func healthRow(_ name: String, _ value: String) -> some View {
+        HStack {
+            Text(name).foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+        }
+        .font(.footnote)
     }
 
     private var loopbackText: String {

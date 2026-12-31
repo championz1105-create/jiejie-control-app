@@ -10,8 +10,15 @@ final class KeepAlive {
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private(set) var running = false
+    /// Wanted state survives interruptions: a phone call / Siri /
+    /// route change stops the engine, and we restart when it ends
+    /// instead of silently dying in the background.
+    private var wanted = false
+    private var observers: [NSObjectProtocol] = []
 
     func start() {
+        wanted = true
+        installObservers()
         guard !running else { return }
         do {
             let session = AVAudioSession.sharedInstance()
@@ -41,11 +48,47 @@ final class KeepAlive {
     }
 
     func stop() {
+        wanted = false
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        observers = []
         player?.stop()
         engine?.stop()
         player = nil
         engine = nil
         running = false
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    }
+}
+
+
+extension KeepAlive {
+    private func installObservers() {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil, queue: .main) { [weak self] note in
+            guard let self else { return }
+            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            if type == AVAudioSession.InterruptionType.ended.rawValue,
+               self.wanted {
+                self.running = false
+                self.start()
+            }
+        })
+        observers.append(center.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.wanted else { return }
+            self.running = false
+            self.start()
+        })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.wanted else { return }
+            self.running = false
+            self.start()
+        })
     }
 }

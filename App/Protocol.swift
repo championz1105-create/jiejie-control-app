@@ -1,6 +1,9 @@
 import Foundation
 
-/// Wire protocol between this app and our own cloud endpoint (WSS, JSON text frames).
+/// Wire protocol v3 between this app and our own cloud endpoint.
+/// Control/state stay JSON text; frames and screenshot payloads travel
+/// as binary WebSocket messages: 4-byte big-endian header length, a
+/// JSON header, then raw JPEG/PNG bytes (no base64 +33% tax).
 ///
 /// Cloud -> app:
 ///   {"id":"1","type":"screenshot"}                      scaled JPEG (default)
@@ -10,21 +13,27 @@ import Foundation
 ///   {"id":"4","type":"type","text":"hello"}
 ///   {"id":"5","type":"open","bundleId":"com.ss.iphone.ugc.Aweme"}
 ///   {"id":"6","type":"calibrate","icons":[{bundleId,x,y,w,h}...]}
+///   {"id":"7","type":"longpress","x":0.5,"y":0.5,"durationMs":600}
+///   {"id":"8","type":"doubletap","x":0.5,"y":0.5}
+///   {"id":"9","type":"screenshot","crop":{"x":0.1,"y":0.2,"w":0.5,"h":0.3}}
+///        local zoom: that region only, native resolution JPEG.
 ///        home-screen icon rects (normalized) for Douyin/X/Xiaohongshu/Muse only;
 ///        the app fingerprints each rect from the current frame and later
 ///        refuses home-screen taps anywhere else (and cuts control).
 ///
 /// App -> cloud:
-///   {"id":"1","type":"result","ok":true,"foregroundBundleId":"...",
-///    "screenshotJPEGBase64":"..."}   (or screenshotPNGBase64 for full)
+///   binary result: header {"id":"1","type":"result","ok":true,
+///    "foregroundBundleId":"...","payload":"jpeg","timingsMs":{...}}
+///    + raw bytes. Results without a payload stay JSON text.
 ///   {"id":"2","type":"result","ok":false,"error":"control_off"}
-///   {"type":"frame","foregroundBundleId":"...","screenshotJPEGBase64":"..."}
-///        pushed at most 1fps while sharing is on, only when the picture
-///        changed; the cloud keeps only the newest frame and sister
-///        fetches it on demand, so frames do not burn tokens by existing.
+///   binary frame: header {"type":"frame","seq":N,"foregroundBundleId":"..."}
+///    + raw JPEG. One unacked frame at a time (cloud replies
+///    {"type":"frame_ack","seq":N}); a newer frame replaces any unsent
+///    older one, so a slow link never builds a stale queue. Only
+///    changed pictures are pushed; the cloud keeps just the newest.
 ///   {"type":"state","sharing":true,"control":false,
 ///    "inputReady":true,"ready":true,"frameAgeSeconds":0.4}
-///   {"type":"hello","protocol":2,"sharing":false,"control":false}
+///   {"type":"hello","protocol":3,"sharing":false,"control":false}
 ///
 /// Coordinates are normalized [0,1], origin top-left.
 struct CloudCommand: Decodable, Sendable {
@@ -37,9 +46,18 @@ struct CloudCommand: Decodable, Sendable {
     let durationMs: Int?
     let text: String?
     let bundleId: String?
-    /// "full" = original-size PNG; anything else = 0.5x JPEG q0.85.
+    /// "full" = original-size PNG; anything else = scaled JPEG.
     let quality: String?
     let icons: [IconRect]?
+    let crop: CropRect?
+}
+
+/// Normalized screenshot crop rectangle (local zoom).
+struct CropRect: Codable, Sendable {
+    let x: Double
+    let y: Double
+    let w: Double
+    let h: Double
 }
 
 /// One calibrated home-screen icon rectangle, normalized coordinates.
@@ -51,7 +69,7 @@ struct IconRect: Codable, Sendable {
     let h: Double
 }
 
-struct CommandResult: Encodable, Sendable {
+struct CommandResult: Sendable {
     let id: String
     let type: String = "result"
     let ok: Bool
@@ -59,8 +77,12 @@ struct CommandResult: Encodable, Sendable {
     let foregroundBundleId: String?
     /// Underlying error type for unmapped failures (diagnosis only).
     let detail: String?
-    let screenshotPNGBase64: String?
-    let screenshotJPEGBase64: String?
+    /// Raw screenshot bytes; sent as a binary WS payload, never base64.
+    let screenshotData: Data?
+    let screenshotIsJPEG: Bool
+    /// Per-phase timings (foreground/capture/device/total, ms) so the
+    /// sister side can see where latency actually sits.
+    var timingsMs: [String: Int] = [:]
 
     init(id: String, ok: Bool, error: String? = nil,
          foregroundBundleId: String? = nil, detail: String? = nil,
@@ -70,16 +92,43 @@ struct CommandResult: Encodable, Sendable {
         self.error = error
         self.foregroundBundleId = foregroundBundleId
         self.detail = detail
-        self.screenshotPNGBase64 = screenshotPNG?.base64EncodedString()
-        self.screenshotJPEGBase64 = screenshotJPEG?.base64EncodedString()
+        self.screenshotData = screenshotJPEG ?? screenshotPNG
+        self.screenshotIsJPEG = screenshotJPEG != nil
     }
 }
 
-/// One pushed sharing frame (newest only in the cloud).
-struct FrameEvent: Encodable, Sendable {
-    let type: String = "frame"
+/// One pushed sharing frame (newest only in the cloud). The
+/// fingerprint is committed as "pushed" only after the cloud acks
+/// this seq, so a dropped send is retried instead of deduped away.
+struct SharingFrame: Sendable {
     let foregroundBundleId: String
-    let screenshotJPEGBase64: String
+    let jpeg: Data
+    let fingerprint: [UInt8]
+    let sharp: Bool
+}
+
+/// Binary envelope: 4-byte BE header length + JSON header + payload.
+enum BinaryEnvelope {
+    static func encode(header: [String: Any], payload: Data) -> Data? {
+        guard let head = try? JSONSerialization.data(withJSONObject: header),
+              head.count < 65536 else { return nil }
+        var out = Data()
+        var len = UInt32(head.count).bigEndian
+        withUnsafeBytes(of: &len) { out.append(contentsOf: $0) }
+        out.append(head)
+        out.append(payload)
+        return out
+    }
+}
+
+/// The only hosts this app will ever talk to (token-leak lock): the
+/// cloud relay and the heartbeat state box, both ours. A changed URL
+/// field cannot redirect tokens or frames anywhere else.
+enum LockedHosts {
+    static let cloud = "jiejie-control.broken-wood-ba73.workers.dev"
+    static let stateBox = "jiejie-lock.broken-wood-ba73.workers.dev"
+    static let cloudURL = "wss://\(cloud)/jiejie"
+    static let stateBoxURL = "https://\(stateBox)"
 }
 
 struct StateEvent: Encodable, Sendable {
@@ -92,9 +141,13 @@ struct StateEvent: Encodable, Sendable {
     let inputReady: Bool?
     let ready: Bool?
     let frameAgeSeconds: Double?
+    let appVersion: String?
+    let frameAckRttMs: Int?
+    let reconnects: Int?
 
     init(type: String, sharing: Bool, control: Bool, protocol: Int? = nil,
-         diagnostics: DeviceDiagnostics? = nil) {
+         diagnostics: DeviceDiagnostics? = nil,
+         frameAckRttMs: Int? = nil, reconnects: Int? = nil) {
         self.type = type
         self.sharing = sharing
         self.control = control
@@ -102,6 +155,9 @@ struct StateEvent: Encodable, Sendable {
         self.inputReady = diagnostics?.inputReady
         self.ready = diagnostics?.ready
         self.frameAgeSeconds = diagnostics?.frameAgeSeconds
+        self.appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+        self.frameAckRttMs = frameAckRttMs
+        self.reconnects = reconnects
     }
 }
 

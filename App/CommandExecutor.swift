@@ -25,26 +25,44 @@ final class CommandExecutor {
     }
 
     func execute(_ cmd: CloudCommand) async -> CommandResult {
+        let started = ContinuousClock.now
+        func finish(_ result: CommandResult) -> CommandResult {
+            var r = result
+            r.timingsMs["totalMs"] = Self.ms(since: started)
+            return r
+        }
         do {
             switch cmd.type {
             case "screenshot":
-                return try await screenshot(cmd)
+                return finish(try await screenshot(cmd))
             case "calibrate":
-                return try await calibrate(cmd)
-            case "tap", "swipe", "type", "open":
-                return try await input(cmd)
+                return finish(try await calibrate(cmd))
+            case "tap", "swipe", "type", "open", "longpress", "doubletap":
+                return finish(try await input(cmd))
             default:
                 throw CommandError.invalidCommand
             }
         } catch let e as CommandError {
-            return CommandResult(id: cmd.id, ok: false, error: e.rawValue)
+            return finish(CommandResult(id: cmd.id, ok: false, error: e.rawValue))
         } catch is CancellationError {
-            return CommandResult(id: cmd.id, ok: false, error: CommandError.cancelled.rawValue)
+            return finish(CommandResult(id: cmd.id, ok: false,
+                                        error: CommandError.cancelled.rawValue))
         } catch {
-            return CommandResult(id: cmd.id, ok: false,
-                                 error: CommandError.deviceUnavailable.rawValue,
-                                 detail: String(describing: type(of: error)))
+            return finish(CommandResult(
+                id: cmd.id, ok: false,
+                error: CommandError.deviceUnavailable.rawValue,
+                detail: String(describing: type(of: error))))
         }
+    }
+
+    static func ms(since start: ContinuousClock.Instant) -> Int {
+        let d = start.duration(to: ContinuousClock.now)
+        return Int(Double(d.components.seconds) * 1000
+                   + Double(d.components.attoseconds) / 1e15)
+    }
+
+    func commitPushedFingerprint(_ fingerprint: [UInt8]) {
+        device.commitPushedFingerprint(fingerprint)
     }
 
     private var screenshotInFlight = false
@@ -54,16 +72,18 @@ final class CommandExecutor {
     /// Frame-level gate: every push re-checks sharing + foreground
     /// (15s budget); a cut or a switch into a forbidden app stops the
     /// stream instead of leaking frames.
-    func nextSharingFrame() async -> FrameEvent? {
+    func nextSharingFrame(scale: Double, quality: Double, force: Bool)
+        async -> SharingFrame? {
         guard gates.sharingOn, !screenshotInFlight else { return nil }
         let generation = gates.sharingGeneration
         guard let fg = try? await device.foregroundBundleId(maxAgeSeconds: 15),
               !Denylist.isForbidden(fg), Allowlist.isControllable(fg)
         else { return nil }
-        let jpeg: Data
+        let changed: (jpeg: Data, fingerprint: [UInt8])
         do {
-            guard let changed = try await device.changedFrameJPEG() else { return nil }
-            jpeg = changed
+            guard let c = try await device.changedFrameJPEG(
+                scale: scale, quality: quality, force: force) else { return nil }
+            changed = c
         } catch { return nil }
         // After-capture switch check; the 0.7s verdict cache keeps it
         // near-free while the 15s freshness budget still fails closed.
@@ -71,8 +91,8 @@ final class CommandExecutor {
               let after = try? await device.foregroundBundleId(maxAgeSeconds: 15),
               !Denylist.isForbidden(after), Allowlist.isControllable(after)
         else { return nil }
-        return FrameEvent(foregroundBundleId: after,
-                          screenshotJPEGBase64: jpeg.base64EncodedString())
+        return SharingFrame(foregroundBundleId: after, jpeg: changed.jpeg,
+                            fingerprint: changed.fingerprint, sharp: force)
     }
 
     private func calibrate(_ cmd: CloudCommand) async throws -> CommandResult {
@@ -100,13 +120,24 @@ final class CommandExecutor {
         // Check 1: before capture. Screenshots tolerate a 15s signal:
         // the after-capture check below discards the frame if the
         // foreground switched meanwhile, so a looser budget is safe.
+        if let crop = cmd.crop {
+            guard (0...1).contains(crop.x), (0...1).contains(crop.y),
+                  crop.w > 0.02, crop.h > 0.02,
+                  crop.x + crop.w <= 1.01, crop.y + crop.h <= 1.01
+            else { throw CommandError.invalidCoordinates }
+        }
+        let fgStart = ContinuousClock.now
         let before = try await device.foregroundBundleIdFresh(maxAgeSeconds: 15)
+        let foregroundMs = Self.ms(since: fgStart)
         guard !Denylist.isForbidden(before) else { throw CommandError.forbiddenApp }
         // Screenshot whitelist: only the five allowlisted apps may be
         // viewed. Everything else is refused before capture.
         guard Allowlist.isControllable(before) else { throw CommandError.viewNotAllowedApp }
 
-        var shot = try await device.screenshot(full: cmd.quality == "full")
+        let captureStart = ContinuousClock.now
+        var shot = try await device.screenshot(
+            full: cmd.quality == "full" && cmd.crop == nil, crop: cmd.crop)
+        let captureMs = Self.ms(since: captureStart)
 
         // Check 2: after capture. Gate closed, task cancelled, or the
         // foreground switched into a forbidden app while capturing:
@@ -124,10 +155,13 @@ final class CommandExecutor {
             shot.data.resetBytes(in: 0..<shot.data.count)
             throw CommandError.viewNotAllowedApp
         }
-        return CommandResult(
+        var result = CommandResult(
             id: cmd.id, ok: true, foregroundBundleId: after,
             screenshotPNG: shot.isJPEG ? nil : shot.data,
             screenshotJPEG: shot.isJPEG ? shot.data : nil)
+        result.timingsMs = ["foregroundMs": foregroundMs,
+                            "captureMs": captureMs]
+        return result
     }
 
     private func input(_ cmd: CloudCommand) async throws -> CommandResult {
@@ -149,17 +183,23 @@ final class CommandExecutor {
         // (checked above) and the control gate still applies.
         // tap/swipe/type keep the full foreground check.
         var foreground: String? = nil
+        var foregroundMs = 0
+        var waitReadyMs = 0
         if cmd.type != "open" {
+            let waitStart = ContinuousClock.now
             // HID readiness may drop in background and recover; wait
             // for it BEFORE the foreground check, so waiting can never
             // stale the foreground verdict a tap then lands on.
             try await device.waitForInputReady()
+            waitReadyMs = Self.ms(since: waitStart)
             guard gates.controlOn, gates.controlGeneration == generation,
                   !Task.isCancelled else { throw CommandError.controlOff }
             // Input budget is 10s (a tap cannot be taken back), with
             // 查岗刷新: a stale signal polls for the next heartbeat
             // instead of refusing outright. Timeout fails closed.
+            let fgStart = ContinuousClock.now
             let fg = try await device.foregroundBundleIdFresh(maxAgeSeconds: 10)
+            foregroundMs = Self.ms(since: fgStart)
             guard !Denylist.isForbidden(fg) else { throw CommandError.forbiddenApp }
             guard Allowlist.isControllable(fg) else { throw CommandError.controlNotAllowedApp }
             foreground = fg
@@ -170,8 +210,9 @@ final class CommandExecutor {
         guard gates.controlOn, gates.controlGeneration == generation,
               !Task.isCancelled else { throw CommandError.controlOff }
 
+        let deviceStart = ContinuousClock.now
         switch cmd.type {
-        case "tap":
+        case "tap", "longpress", "doubletap":
             let (x, y) = try coords(cmd.x, cmd.y)
             if foreground == Allowlist.springboard {
                 // Home screen: tap only calibrated Douyin/X/Xiaohongshu/Muse
@@ -185,7 +226,14 @@ final class CommandExecutor {
                     throw error
                 }
             }
-            try await device.tap(x: x, y: y)
+            if cmd.type == "longpress" {
+                let ms = min(max(cmd.durationMs ?? 600, 300), 3000)
+                try await device.longPress(x: x, y: y, durationMs: ms)
+            } else if cmd.type == "doubletap" {
+                try await device.doubleTap(x: x, y: y)
+            } else {
+                try await device.tap(x: x, y: y)
+            }
         case "swipe":
             let (x, y) = try coords(cmd.x, cmd.y)
             let (x2, y2) = try coords(cmd.x2, cmd.y2)
@@ -212,7 +260,12 @@ final class CommandExecutor {
         default:
             throw CommandError.invalidCommand
         }
-        return CommandResult(id: cmd.id, ok: true, foregroundBundleId: foreground)
+        var result = CommandResult(id: cmd.id, ok: true,
+                                   foregroundBundleId: foreground)
+        result.timingsMs = ["waitReadyMs": waitReadyMs,
+                            "foregroundMs": foregroundMs,
+                            "deviceMs": Self.ms(since: deviceStart)]
+        return result
     }
 
     private func coords(_ x: Double?, _ y: Double?) throws -> (Double, Double) {

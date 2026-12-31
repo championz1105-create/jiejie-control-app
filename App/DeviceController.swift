@@ -18,14 +18,21 @@ protocol DeviceController: AnyObject {
     func foregroundBundleIdFresh(maxAgeSeconds: Double) async throws -> String
     /// Single uncached fetch (after-capture switch check for frames).
     func foregroundBundleIdUncached(maxAgeSeconds: Double) async throws -> String
-    /// Screenshot bytes. full=false: 0.5x JPEG q0.85 (clear, small, fast).
-    /// full=true: original-size PNG (read small text).
-    func screenshot(full: Bool) async throws -> (data: Data, isJPEG: Bool)
-    /// Newest sharing frame as scaled JPEG, or nil when the picture has
-    /// not changed since the last pushed frame (static dedupe). The
-    /// caller still gate/foreground-checks before pushing.
-    func changedFrameJPEG() async throws -> Data?
+    /// Screenshot bytes. full=false: scaled JPEG. full=true: original
+    /// PNG. crop != nil: that region only, native-resolution JPEG
+    /// (local zoom for small text).
+    func screenshot(full: Bool, crop: CropRect?) async throws -> (data: Data, isJPEG: Bool)
+    /// Newest sharing frame at the given scale/quality, or nil when
+    /// unchanged since the last ACKED frame (static dedupe). force
+    /// re-encodes an unchanged picture (sharp settle frame). The
+    /// fingerprint is NOT committed here; commitPushedFingerprint
+    /// runs only after the cloud acks, so a dropped send retries.
+    func changedFrameJPEG(scale: Double, quality: Double, force: Bool)
+        async throws -> (jpeg: Data, fingerprint: [UInt8])?
+    func commitPushedFingerprint(_ fingerprint: [UInt8])
     func tap(x: Double, y: Double) async throws
+    func longPress(x: Double, y: Double, durationMs: Int) async throws
+    func doubleTap(x: Double, y: Double) async throws
     func swipe(x: Double, y: Double, x2: Double, y2: Double, durationMs: Int) async throws
     func typeText(_ text: String) async throws
     func openApp(bundleId: String) async throws
@@ -47,9 +54,12 @@ final class UnavailableDeviceController: DeviceController {
     func foregroundBundleId(maxAgeSeconds: Double) async throws -> String { throw CommandError.deviceUnavailable }
     func foregroundBundleIdFresh(maxAgeSeconds: Double) async throws -> String { throw CommandError.deviceUnavailable }
     func foregroundBundleIdUncached(maxAgeSeconds: Double) async throws -> String { throw CommandError.deviceUnavailable }
-    func screenshot(full: Bool) async throws -> (data: Data, isJPEG: Bool) { throw CommandError.deviceUnavailable }
-    func changedFrameJPEG() async throws -> Data? { throw CommandError.deviceUnavailable }
+    func screenshot(full: Bool, crop: CropRect?) async throws -> (data: Data, isJPEG: Bool) { throw CommandError.deviceUnavailable }
+    func changedFrameJPEG(scale: Double, quality: Double, force: Bool) async throws -> (jpeg: Data, fingerprint: [UInt8])? { throw CommandError.deviceUnavailable }
+    func commitPushedFingerprint(_ fingerprint: [UInt8]) {}
     func tap(x: Double, y: Double) async throws { throw CommandError.deviceUnavailable }
+    func longPress(x: Double, y: Double, durationMs: Int) async throws { throw CommandError.deviceUnavailable }
+    func doubleTap(x: Double, y: Double) async throws { throw CommandError.deviceUnavailable }
     func swipe(x: Double, y: Double, x2: Double, y2: Double, durationMs: Int) async throws {
         throw CommandError.deviceUnavailable
     }
