@@ -203,7 +203,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
             guard ContinuousClock.now < deadline else {
                 throw CommandError.inputNotReady
             }
-            try await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: .milliseconds(50))
         }
     }
 
@@ -224,16 +224,14 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
 
     func screenshot(full: Bool) async throws -> (data: Data, isJPEG: Bool) {
         let frame = try await freshFrame()
-        if full {
-            guard let png = Self.encodePNG(frame) else {
-                throw CommandError.deviceUnavailable
-            }
-            return (png, false)
-        }
-        guard let jpeg = Self.encodeScaledJPEG(frame) else {
-            throw CommandError.deviceUnavailable
-        }
-        return (jpeg, true)
+        // Encode off the main actor: JPEG/PNG work must not stall HID
+        // delivery or the UI (phone-lag fix). CGImage is immutable.
+        let box = ImageBox(frame.image)
+        let data = await Task.detached(priority: .userInitiated) {
+            full ? Self.encodePNG(box.image) : Self.encodeScaledJPEG(box.image)
+        }.value
+        guard let data else { throw CommandError.deviceUnavailable }
+        return (data, !full)
     }
 
     /// Scaled JPEG of the newest frame, nil when unchanged (static
@@ -242,18 +240,35 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     /// (home screen, paused video) are not re-pushed.
     func changedFrameJPEG() async throws -> Data? {
         let frame = try await freshFrame()
-        guard let print = Self.fingerprint(frame.image, side: 16) else {
+        let box = ImageBox(frame.image)
+        let last = lastPushedFingerprint
+        let result = await Task.detached(priority: .userInitiated) {
+            Self.processSharingFrame(box.image, last: last)
+        }.value
+        guard let print = result.fingerprint else {
             throw CommandError.deviceUnavailable
         }
-        if let last = lastPushedFingerprint,
-           Self.meanAbsDiff(last, print) < 1.5 {
-            return nil
-        }
-        guard let jpeg = Self.encodeScaledJPEG(frame) else {
-            throw CommandError.deviceUnavailable
-        }
+        guard let jpeg = result.jpeg else { return nil }  // unchanged
         lastPushedFingerprint = print
         return jpeg
+    }
+
+    private struct SharingFrameResult: Sendable {
+        let fingerprint: [UInt8]?
+        let jpeg: Data?
+    }
+
+    private nonisolated static func processSharingFrame(
+        _ image: CGImage, last: [UInt8]?
+    ) -> SharingFrameResult {
+        guard let print = fingerprint(image, side: 16) else {
+            return SharingFrameResult(fingerprint: nil, jpeg: nil)
+        }
+        if let last, meanAbsDiff(last, print) < 1.5 {
+            return SharingFrameResult(fingerprint: print, jpeg: nil)
+        }
+        return SharingFrameResult(fingerprint: print,
+                                  jpeg: encodeScaledJPEG(image))
     }
 
     func tap(x: Double, y: Double) async throws {
@@ -314,7 +329,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
             try Task.checkCancellation()
             switch skydive_launch_poll(id, false) {
             case 1: return
-            case 0: try await Task.sleep(for: .milliseconds(10))
+            case 0: try await Task.sleep(for: .milliseconds(5))
             default: throw CommandError.hidSendFailed
             }
         }
@@ -323,9 +338,14 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
 
     // MARK: - Internals
 
-    private func freshFrame() async throws -> RemoteDisplayFrame {
+    /// Newest frame, waiting for the next one when the cached frame is
+    /// older than maxAge. Viewing paths use 0.75s so the picture sister
+    /// sees is never seconds stale; input delivery only needs the
+    /// frame dimensions plus its own 5s context check, so it passes 2s
+    /// and does not wait on a static screen.
+    private func freshFrame(maxAge: Double = 0.75) async throws -> RemoteDisplayFrame {
         if let frame = latestFrame,
-           Date().timeIntervalSince(frame.metadata.receivedAt) <= 2 {
+           Date().timeIntervalSince(frame.metadata.receivedAt) <= maxAge {
             return frame
         }
         guard connection?.hasSession == true else {
@@ -352,7 +372,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         guard connection.inputReady else {
             throw CommandError.inputNotReady
         }
-        let frame = try await freshFrame()
+        let frame = try await freshFrame(maxAge: 2)
         let width = frame.image.width
         let height = frame.image.height
         do {
@@ -389,7 +409,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
 
     private struct StoredIcon: Codable {
         let rect: IconRect
-        let fingerprint: Data  // 8x8 RGBA sample of the icon rect
+        let fingerprint: Data  // 12x12 RGBA sample of the icon rect (legacy 8x8 still accepted)
     }
 
     func calibrateHomeIcons(_ icons: [IconRect]) async throws {
@@ -414,7 +434,9 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         var byBundleId: [String: StoredIcon] = [:]
         if let data = UserDefaults.standard.data(forKey: Self.homeIconsDefaultsKey),
            let existing = try? JSONDecoder().decode([StoredIcon].self, from: data) {
-            for entry in existing where valid(entry.rect) && entry.fingerprint.count == 8 * 8 * 4 {
+            for entry in existing where valid(entry.rect)
+                && (entry.fingerprint.count == 8 * 8 * 4
+                    || entry.fingerprint.count == 12 * 12 * 4) {
                 byBundleId[entry.rect.bundleId] = entry
             }
         }
@@ -444,19 +466,19 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         // Re-check a fresh frame: the icon must still look like itself
         // (moved icons, different page, folder open -> mismatch, refuse).
         let frame = try await freshFrame()
-        guard let now = Self.rectFingerprint(frame.image, rect: hit.rect),
-              Self.meanAbsDiff([UInt8](hit.fingerprint), now) < 22
+        let side = hit.fingerprint.count == 12 * 12 * 4 ? 12 : 8
+        guard let now = Self.rectFingerprint(frame.image, rect: hit.rect, side: side),
+              Self.meanAbsDiff([UInt8](hit.fingerprint), now) < 18
         else { throw CommandError.homeIconMismatch }
         return hit.rect.bundleId
     }
 
     // MARK: - Image helpers
 
-    /// 0.5x JPEG q0.85: titles/icons/buttons stay clear, bytes drop
-    /// from ~1.7MB PNG to a few hundred KB. Full-size PNG remains
-    /// available via quality:"full" for small text.
-    private static func encodeScaledJPEG(_ frame: RemoteDisplayFrame) -> Data? {
-        let image = frame.image
+    /// 0.5x JPEG q0.84: titles/icons/buttons stay clear, bytes drop
+    /// from ~1.7MB PNG to ~130KB, so frames cross the cloud faster.
+    /// Full-size PNG remains available via quality:"full" for small text.
+    private nonisolated static func encodeScaledJPEG(_ image: CGImage) -> Data? {
         let width = max(1, image.width / 2)
         let height = max(1, image.height / 2)
         guard let context = CGContext(
@@ -472,7 +494,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
                 data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)
         else { return nil }
         let options: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: 0.88
+            kCGImageDestinationLossyCompressionQuality: 0.84
         ]
         CGImageDestinationAddImage(destination, scaled, options as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
@@ -480,22 +502,25 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     }
 
     /// side x side luma fingerprint of the whole frame.
-    private static func fingerprint(_ image: CGImage, side: Int) -> [UInt8]? {
+    private nonisolated static func fingerprint(_ image: CGImage, side: Int) -> [UInt8]? {
         sample(image, rect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
                side: side)?.enumerated().compactMap { index, value in
             index % 4 == 0 ? value : nil
         }
     }
 
-    /// 8x8 RGBA fingerprint of a normalized rect.
-    private static func rectFingerprint(_ image: CGImage, rect: IconRect) -> [UInt8]? {
+    /// RGBA fingerprint of a normalized rect (12x12 for new
+    /// calibrations; finer sample = fewer false icon matches).
+    private nonisolated static func rectFingerprint(
+        _ image: CGImage, rect: IconRect, side: Int = 12
+    ) -> [UInt8]? {
         let pixelRect = CGRect(
             x: rect.x * Double(image.width), y: rect.y * Double(image.height),
             width: rect.w * Double(image.width), height: rect.h * Double(image.height))
-        return sample(image, rect: pixelRect, side: 8)
+        return sample(image, rect: pixelRect, side: side)
     }
 
-    private static func sample(_ image: CGImage, rect: CGRect, side: Int) -> [UInt8]? {
+    private nonisolated static func sample(_ image: CGImage, rect: CGRect, side: Int) -> [UInt8]? {
         guard let cropped = image.cropping(to: rect) else { return nil }
         var pixels = [UInt8](repeating: 0, count: side * side * 4)
         let ok = pixels.withUnsafeMutableBytes { buffer -> Bool in
@@ -512,20 +537,27 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         return ok ? pixels : nil
     }
 
-    private static func meanAbsDiff(_ a: [UInt8], _ b: [UInt8]) -> Double {
+    private nonisolated static func meanAbsDiff(_ a: [UInt8], _ b: [UInt8]) -> Double {
         guard a.count == b.count, !a.isEmpty else { return .infinity }
         var total = 0
         for i in a.indices { total += abs(Int(a[i]) - Int(b[i])) }
         return Double(total) / Double(a.count)
     }
 
-    private static func encodePNG(_ frame: RemoteDisplayFrame) -> Data? {
+    private nonisolated static func encodePNG(_ image: CGImage) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
                 data as CFMutableData, UTType.png.identifier as CFString, 1, nil)
         else { return nil }
-        CGImageDestinationAddImage(destination, frame.image, nil)
+        CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return data as Data
     }
+}
+
+/// CGImage is immutable and thread-safe; this box lets encode work run
+/// off the main actor under Swift 6 strict concurrency.
+private final class ImageBox: @unchecked Sendable {
+    let image: CGImage
+    init(_ image: CGImage) { self.image = image }
 }

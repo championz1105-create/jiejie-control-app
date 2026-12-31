@@ -79,6 +79,19 @@ enum StateBoxForeground {
     // that landed during encode.
     private struct CachedVerdict { let bundleId: String; let verifyAt: Date; let fetchedAt: Date }
     private static var cached: CachedVerdict?
+    /// Single-flight: frame pusher + tap path asking at once share one
+    /// HTTPS fetch instead of stampeding the state box.
+    private static var inFlightFetch: (id: UUID, task: Task<(bundleId: String, verifyAt: Date), Error>)?
+    /// Keep-alive session for the one state-box host; short timeout so a
+    /// dead network fails closed fast instead of hanging a tap.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 3
+        config.timeoutIntervalForResource = 5
+        config.waitsForConnectivity = false
+        config.httpMaximumConnectionsPerHost = 2
+        return URLSession(configuration: config)
+    }()
 
     static func currentBundleId(maxAgeSeconds: Double,
                                 allowCache: Bool = true) async throws -> String {
@@ -89,6 +102,28 @@ enum StateBoxForeground {
                 return hit.bundleId
             }
         }
+        // After-capture checks (allowCache=false) never join a fetch
+        // that started before capture: that verdict cannot see a switch
+        // into a forbidden app during encode.
+        if allowCache, let inFlightFetch {
+            let fetched = try await inFlightFetch.task.value
+            guard Date().timeIntervalSince(fetched.verifyAt) <= maxAgeSeconds else {
+                throw CommandError.foregroundStale
+            }
+            return fetched.bundleId
+        }
+        let fetch = Task { try await fetchVerdict() }
+        let fetchID = UUID()
+        if allowCache { inFlightFetch = (fetchID, fetch) }
+        defer { if inFlightFetch?.id == fetchID { inFlightFetch = nil } }
+        let fetched = try await fetch.value
+        guard Date().timeIntervalSince(fetched.verifyAt) <= maxAgeSeconds else {
+            throw CommandError.foregroundStale
+        }
+        return fetched.bundleId
+    }
+
+    private static func fetchVerdict() async throws -> (bundleId: String, verifyAt: Date) {
         guard let urlText = UserDefaults.standard.string(forKey: urlDefaultsKey),
               let base = URL(string: urlText.trimmingCharacters(in: .whitespaces)),
               base.scheme == "https",
@@ -105,7 +140,7 @@ enum StateBoxForeground {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            (data, response) = try await session.data(for: request)
         } catch {
             throw CommandError.stateBoxUnreachable
         }
@@ -120,7 +155,7 @@ enum StateBoxForeground {
             throw CommandError.foregroundUnknown
         }
         let age = Date().timeIntervalSince(verifyAt)
-        guard age <= maxAgeSeconds, age >= -60 else {
+        guard age <= 3600, age >= -60 else {
             throw CommandError.foregroundStale
         }
 
@@ -156,7 +191,7 @@ enum StateBoxForeground {
             throw CommandError.foregroundUnknown
         }
         cached = CachedVerdict(bundleId: bundleId, verifyAt: verifyAt, fetchedAt: Date())
-        return bundleId
+        return (bundleId, verifyAt)
     }
 
     /// 查岗刷新: if the signal is stale, poll the box briefly for the
@@ -173,7 +208,7 @@ enum StateBoxForeground {
                 return try await currentBundleId(maxAgeSeconds: maxAgeSeconds)
             } catch CommandError.foregroundStale {
                 if Date() >= deadline { throw CommandError.foregroundStale }
-                try await Task.sleep(for: .milliseconds(200))
+                try await Task.sleep(for: .milliseconds(250))
             }
         }
     }
