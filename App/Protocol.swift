@@ -65,9 +65,12 @@ enum CommandError: String, Error, Sendable {
     case controlOff = "control_off"
     case forbiddenApp = "forbidden_app"
     case forbiddenTarget = "forbidden_target"
-    /// Foreground app is view-only (not Douyin / X / Xiaohongshu /
-    /// SpringBoard): tap/swipe/type/open refused, screenshot still ok.
+    /// Foreground app is not Douyin / X / Xiaohongshu / SpringBoard:
+    /// tap/swipe/type refused.
     case controlNotAllowedApp = "control_not_allowed_app"
+    /// Foreground app is not on the screenshot whitelist (same four
+    /// apps): screenshot refused, no frame taken/uploaded.
+    case viewNotAllowedApp = "view_not_allowed_app"
     /// `open` target is not on the control allowlist.
     case controlNotAllowedTarget = "control_not_allowed_target"
     case invalidCommand = "invalid_command"

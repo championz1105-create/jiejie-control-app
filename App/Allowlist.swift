@@ -2,12 +2,12 @@ import Foundation
 
 /// Hard control allowlist (user-set permission, 2026-12-30).
 ///
-/// Control commands (tap / swipe / type / open) are only ever injected
-/// while one of these apps is in the foreground, and `open` may only
-/// target one of these apps. Every other app is view-only: screenshots
-/// are allowed (unless it is on the Denylist, which cannot even be
-/// viewed), but tap / swipe / type / open are refused with an explicit
-/// reason. Unknown foreground fails closed for control.
+/// Screenshots and control commands (tap / swipe / type) are only
+/// ever allowed while one of these apps is in the foreground, and
+/// `open` may only target one of these apps (`open` itself may be
+/// issued from any foreground). Every other app can neither be
+/// viewed nor controlled; refusals carry an explicit reason.
+/// Unknown foreground fails closed for both viewing and control.
 ///
 /// Bundle ids verified 2026-12-30:
 /// - Douyin (抖音) `com.ss.iphone.ugc.Aweme`
@@ -16,7 +16,7 @@ import Foundation
 /// - Home Screen (SpringBoard) `com.apple.springboard`
 ///
 /// Exact matches only, on purpose: app extensions, share sheets and
-/// in-app web views report different bundle ids and stay view-only.
+/// in-app web views report different bundle ids and stay refused.
 enum Allowlist {
     static let douyin = "com.ss.iphone.ugc.Aweme"
     static let x = "com.atebits.Tweetie2"

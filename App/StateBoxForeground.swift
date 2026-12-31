@@ -17,13 +17,21 @@ enum StateBoxForeground {
 
     /// App display names (as Shortcuts Get Current App reports them)
     /// mapped to bundle ids for the apps that matter to the gates.
-    /// Any other fresh name is view-only: returned as a sentinel that
-    /// is on neither list, so screenshots pass and control is refused.
+    /// Any other fresh name is returned as a sentinel that is on
+    /// neither list, so both screenshots and control are refused.
+    /// Names are given in Chinese and English: Shortcuts reports the
+    /// display name in the phone's language, and this phone may be
+    /// in either.
     private static let nameToBundleId: [String: String] = [
         "抖音": Allowlist.douyin,
+        "Douyin": Allowlist.douyin,
         "X": Allowlist.x,
         "小红书": Allowlist.xiaohongshu,
+        "rednote": Allowlist.xiaohongshu,
+        "RedNote": Allowlist.xiaohongshu,
+        "Xiaohongshu": Allowlist.xiaohongshu,
         "主屏幕": Allowlist.springboard,
+        "Home Screen": Allowlist.springboard,
         "SpringBoard": Allowlist.springboard,
         // Forbidden families (must hit the Denylist).
         "微信": "com.tencent.xin",
@@ -36,12 +44,25 @@ enum StateBoxForeground {
         "信息": "com.apple.MobileSMS",
         "电话": "com.apple.mobilephone",
         "密码": "com.apple.Passwords",
+        // English names for the same forbidden families.
+        "WeChat": "com.tencent.xin",
+        "Photos": "com.apple.mobileslideshow",
+        "Camera": "com.apple.camera",
+        "Mail": "com.apple.mobilemail",
+        "Wallet": "com.apple.Passbook",
+        "Apple Wallet": "com.apple.Passbook",
+        "Settings": "com.apple.Preferences",
+        "Messages": "com.apple.MobileSMS",
+        "Phone": "com.apple.mobilephone",
+        "Passwords": "com.apple.Passwords",
     ]
 
     private static let codeToBundleId: [String: String] = [
         "douyin": Allowlist.douyin,
         "x": Allowlist.x,
         "xiaohongshu": Allowlist.xiaohongshu,
+        "springboard": Allowlist.springboard,
+        "home": Allowlist.springboard,
     ]
 
     static func currentBundleId(maxAgeSeconds: Double) async throws -> String {
@@ -70,9 +91,16 @@ enum StateBoxForeground {
               Date().timeIntervalSince(verifyAt) >= -60
         else { throw CommandError.deviceUnavailable }
 
-        if let name = obj["last_verify_app"] as? String, !name.isEmpty {
-            if let bundleId = nameToBundleId[name] { return bundleId }
-            return "viewonly.unknown"
+        if let rawName = obj["last_verify_app"] as? String {
+            let name = rawName.trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty {
+                if let bundleId = nameToBundleId[name] { return bundleId }
+                let lowered = name.lowercased()
+                if let bundleId = nameToBundleId.first(where: {
+                    $0.key.lowercased() == lowered
+                })?.value { return bundleId }
+                return "viewonly.unknown"
+            }
         }
         if let code = obj["app"] as? String, let bundleId = codeToBundleId[code] {
             return bundleId
