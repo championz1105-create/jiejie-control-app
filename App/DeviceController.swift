@@ -34,6 +34,11 @@ protocol DeviceController: AnyObject {
     /// inside a calibrated icon rect AND that rect still looks like the
     /// calibrated icon in a fresh frame. Throws otherwise.
     func verifyHomeIconTap(x: Double, y: Double) async throws -> String
+    /// Wait briefly for HID readiness to recover (background drop).
+    /// Throws noSession / inputNotReady, fail closed. Callers run this
+    /// BEFORE the foreground check so the wait cannot stale it.
+    func waitForInputReady() async throws
+    var diagnostics: DeviceDiagnostics { get }
 }
 
 final class UnavailableDeviceController: DeviceController {
@@ -49,4 +54,8 @@ final class UnavailableDeviceController: DeviceController {
     func openApp(bundleId: String) async throws { throw CommandError.deviceUnavailable }
     func calibrateHomeIcons(_ icons: [IconRect]) async throws { throw CommandError.deviceUnavailable }
     func verifyHomeIconTap(x: Double, y: Double) async throws -> String { throw CommandError.deviceUnavailable }
+    func waitForInputReady() async throws { throw CommandError.noSession }
+    var diagnostics: DeviceDiagnostics {
+        DeviceDiagnostics(inputReady: false, ready: false, frameAgeSeconds: nil)
+    }
 }

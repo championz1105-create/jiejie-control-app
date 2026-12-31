@@ -36,7 +36,7 @@ final class AppModel: ObservableObject {
     init() {
         let executor = CommandExecutor(gates: gates, device: bridge)
         self.executor = executor
-        self.wss = WSSClient(executor: executor, gates: gates)
+        self.wss = WSSClient(executor: executor, gates: gates, device: bridge)
         self.cloudURLText = UserDefaults.standard.string(forKey: "cloud-url")
             ?? "wss://example.invalid/jiejie"
         self.stateBoxURLText = UserDefaults.standard.string(

@@ -22,7 +22,8 @@ import Foundation
 ///        pushed at most 1fps while sharing is on, only when the picture
 ///        changed; the cloud keeps only the newest frame and sister
 ///        fetches it on demand, so frames do not burn tokens by existing.
-///   {"type":"state","sharing":true,"control":false}
+///   {"type":"state","sharing":true,"control":false,
+///    "inputReady":true,"ready":true,"frameAgeSeconds":0.4}
 ///   {"type":"hello","protocol":2,"sharing":false,"control":false}
 ///
 /// Coordinates are normalized [0,1], origin top-left.
@@ -56,16 +57,19 @@ struct CommandResult: Encodable, Sendable {
     let ok: Bool
     let error: String?
     let foregroundBundleId: String?
+    /// Underlying error type for unmapped failures (diagnosis only).
+    let detail: String?
     let screenshotPNGBase64: String?
     let screenshotJPEGBase64: String?
 
     init(id: String, ok: Bool, error: String? = nil,
-         foregroundBundleId: String? = nil,
+         foregroundBundleId: String? = nil, detail: String? = nil,
          screenshotPNG: Data? = nil, screenshotJPEG: Data? = nil) {
         self.id = id
         self.ok = ok
         self.error = error
         self.foregroundBundleId = foregroundBundleId
+        self.detail = detail
         self.screenshotPNGBase64 = screenshotPNG?.base64EncodedString()
         self.screenshotJPEGBase64 = screenshotJPEG?.base64EncodedString()
     }
@@ -83,13 +87,29 @@ struct StateEvent: Encodable, Sendable {
     let sharing: Bool
     let control: Bool
     let `protocol`: Int?
+    /// Device diagnostics so sister side can see why input refuses:
+    /// HID readiness, overall ready, age of newest frame (seconds).
+    let inputReady: Bool?
+    let ready: Bool?
+    let frameAgeSeconds: Double?
 
-    init(type: String, sharing: Bool, control: Bool, protocol: Int? = nil) {
+    init(type: String, sharing: Bool, control: Bool, protocol: Int? = nil,
+         diagnostics: DeviceDiagnostics? = nil) {
         self.type = type
         self.sharing = sharing
         self.control = control
         self.protocol = `protocol`
+        self.inputReady = diagnostics?.inputReady
+        self.ready = diagnostics?.ready
+        self.frameAgeSeconds = diagnostics?.frameAgeSeconds
     }
+}
+
+/// Snapshot of the device layer for state reporting.
+struct DeviceDiagnostics: Sendable {
+    let inputReady: Bool
+    let ready: Bool
+    let frameAgeSeconds: Double?
 }
 
 enum CommandError: String, Error, Sendable {
@@ -109,6 +129,12 @@ enum CommandError: String, Error, Sendable {
     case invalidCoordinates = "invalid_coordinates"
     case invalidText = "invalid_text"
     case deviceUnavailable = "device_unavailable"
+    // Distinct device-layer failures (were all device_unavailable):
+    case noSession = "no_session"
+    case inputNotReady = "input_not_ready"
+    case frameTimeout = "frame_timeout"
+    case deliveryContextChanged = "delivery_context_changed"
+    case hidSendFailed = "hid_send_failed"
     case cancelled = "cancelled"
     // Distinct foreground-signal failures (were all device_unavailable):
     case stateBoxUnconfigured = "statebox_unconfigured"

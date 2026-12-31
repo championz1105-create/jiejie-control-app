@@ -15,10 +15,19 @@ final class WSSClient: ObservableObject {
     private var inFlight: [String: Task<Void, Never>] = [:]
     private let executor: CommandExecutor
     private let gates: Gates
+    private let device: DeviceController
 
-    init(executor: CommandExecutor, gates: Gates) {
+    init(executor: CommandExecutor, gates: Gates, device: DeviceController) {
         self.executor = executor
         self.gates = gates
+        self.device = device
+    }
+
+    private func stateEvent(_ type: String, sharing: Bool? = nil,
+                            control: Bool? = nil, protocol proto: Int? = nil) -> StateEvent {
+        StateEvent(type: type, sharing: sharing ?? gates.sharingOn,
+                   control: control ?? gates.controlOn, protocol: proto,
+                   diagnostics: device.diagnostics)
     }
 
     static var isPlaceholder: (URL) -> Bool = { $0.host == "example.invalid" }
@@ -39,7 +48,7 @@ final class WSSClient: ObservableObject {
         ws.resume()
         connected = true
         statusLine = "已连接 \(url.host ?? "")"
-        send(StateEvent(type: "hello", sharing: gates.sharingOn, control: gates.controlOn, protocol: 2))
+        send(stateEvent("hello", protocol: 2))
         receiveTask = Task { [weak self] in await self?.receiveLoop() }
         startFramePusher()
     }
@@ -50,9 +59,14 @@ final class WSSClient: ObservableObject {
     private func startFramePusher() {
         frameTask?.cancel()
         frameTask = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.task != nil else { return }
+                tick += 1
+                // Diagnostics heartbeat: inputReady/ready/frame age, so
+                // sister side sees readiness drop/recover without guessing.
+                if tick % 5 == 0 { self.announceState() }
                 guard self.gates.sharingOn else { continue }
                 if let frame = await self.executor.nextSharingFrame() {
                     // Re-check the gate after capture: a cut during
@@ -86,7 +100,7 @@ final class WSSClient: ObservableObject {
             t.cancel()
             inFlight.removeValue(forKey: id)
         }
-        send(StateEvent(type: "state", sharing: false, control: gates.controlOn))
+        send(stateEvent("state", sharing: false))
     }
 
     /// Control switched off: cancel in-flight input commands so no
@@ -96,11 +110,11 @@ final class WSSClient: ObservableObject {
             t.cancel()
             inFlight.removeValue(forKey: id)
         }
-        send(StateEvent(type: "state", sharing: gates.sharingOn, control: false))
+        send(stateEvent("state", control: false))
     }
 
     func announceState() {
-        send(StateEvent(type: "state", sharing: gates.sharingOn, control: gates.controlOn))
+        send(stateEvent("state"))
     }
 
     private func receiveLoop() async {

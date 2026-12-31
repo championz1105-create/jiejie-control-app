@@ -78,6 +78,11 @@ public enum PhoneConnectionEvent: Sendable {
     private var inputReady = false
     private var frame: (time: Double, portrait: Bool)?
     private var waitingSince: Double?
+    /// Once ready, a readiness drop (HID not-ready or stale frame while
+    /// backgrounded) must NOT tear the session down: keep observing so
+    /// readiness can recover on its own. Only the initial connect is
+    /// bounded by readinessTimeout; a real session end still fails.
+    private var hasBeenReady = false
 
     public init(driver: any PhoneConnectionDriver, maximumFrameAge: Double = 2,
                 readinessTimeout: Double = 30) {
@@ -130,7 +135,7 @@ public enum PhoneConnectionEvent: Sendable {
         guard disconnection == nil, !preparing, operation == nil, !stopping, !observing else { return }
         preparing = true
         let token = UUID(); generation = token
-        frame = nil; inputReady = false; waitingSince = nil
+        frame = nil; inputReady = false; waitingSince = nil; hasBeenReady = false
         publish(.startingTunnel)
         operation = Task { [weak self] in
             guard let self else { return }
@@ -208,11 +213,12 @@ public enum PhoneConnectionEvent: Sendable {
         guard observing else { return }
         let fresh = frame.map { (0...maximumFrameAge).contains(now() - $0.time) } ?? false
         if fresh, frame?.portrait == true, inputReady {
-            waitingSince = nil; publish(.ready)
+            waitingSince = nil; hasBeenReady = true; publish(.ready)
         } else {
             if waitingSince == nil { waitingSince = now() }
             publish(.checkingReadiness)
-            if now() - (waitingSince ?? now()) >= readinessTimeout {
+            if !hasBeenReady,
+               now() - (waitingSince ?? now()) >= readinessTimeout {
                 fail(!fresh ? .screenUnavailable : frame?.portrait == false ? .portraitRequired : .inputUnavailable)
             }
         }

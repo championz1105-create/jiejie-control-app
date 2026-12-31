@@ -41,7 +41,9 @@ final class CommandExecutor {
         } catch is CancellationError {
             return CommandResult(id: cmd.id, ok: false, error: CommandError.cancelled.rawValue)
         } catch {
-            return CommandResult(id: cmd.id, ok: false, error: CommandError.deviceUnavailable.rawValue)
+            return CommandResult(id: cmd.id, ok: false,
+                                 error: CommandError.deviceUnavailable.rawValue,
+                                 detail: String(describing: type(of: error)))
         }
     }
 
@@ -146,6 +148,12 @@ final class CommandExecutor {
         // tap/swipe/type keep the full foreground check.
         var foreground: String? = nil
         if cmd.type != "open" {
+            // HID readiness may drop in background and recover; wait
+            // for it BEFORE the foreground check, so waiting can never
+            // stale the foreground verdict a tap then lands on.
+            try await device.waitForInputReady()
+            guard gates.controlOn, gates.controlGeneration == generation,
+                  !Task.isCancelled else { throw CommandError.controlOff }
             // Input budget is 10s (a tap cannot be taken back), with
             // 查岗刷新: a stale signal polls for the next heartbeat
             // instead of refusing outright. Timeout fails closed.

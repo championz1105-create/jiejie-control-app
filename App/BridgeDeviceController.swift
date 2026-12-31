@@ -42,7 +42,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
 
     private var connection: CellUseConnection?
     private var latestFrame: RemoteDisplayFrame?
-    private var frameWaiters: [CheckedContinuation<RemoteDisplayFrame, Error>] = []
+    private var frameWaiters: [UUID: CheckedContinuation<RemoteDisplayFrame, Error>] = [:]
     /// Fingerprint of the last pushed sharing frame (static dedupe).
     private var lastPushedFingerprint: [UInt8]?
     private static let homeIconsDefaultsKey = "home-icons-v1"
@@ -101,7 +101,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         setPairing(false)
         ready = false
         latestFrame = nil
-        resumeWaiters(throwing: CommandError.deviceUnavailable)
+        resumeWaiters(throwing: CommandError.noSession)
         statusLine = "已断开"
         Task { await connection?.disconnect() }
     }
@@ -169,13 +169,42 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     }
 
     private func resumeWaiters(returning frame: RemoteDisplayFrame) {
-        let waiters = frameWaiters; frameWaiters = []
-        waiters.forEach { $0.resume(returning: frame) }
+        let waiters = frameWaiters; frameWaiters = [:]
+        waiters.values.forEach { $0.resume(returning: frame) }
     }
 
     private func resumeWaiters(throwing error: Error) {
-        let waiters = frameWaiters; frameWaiters = []
-        waiters.forEach { $0.resume(throwing: error) }
+        let waiters = frameWaiters; frameWaiters = [:]
+        waiters.values.forEach { $0.resume(throwing: error) }
+    }
+
+    var diagnostics: DeviceDiagnostics {
+        DeviceDiagnostics(
+            inputReady: connection?.inputReady ?? false,
+            ready: ready,
+            frameAgeSeconds: latestFrame.map {
+                Date().timeIntervalSince($0.metadata.receivedAt)
+            })
+    }
+
+    /// HID readiness can drop while the app is backgrounded (user in
+    /// Douyin) and come back on its own; the session is kept open
+    /// (PhoneConnectionSetup no longer tears it down after first
+    /// ready). Wait up to 5s for recovery, fail closed otherwise.
+    /// Executor calls this before its foreground check.
+    func waitForInputReady() async throws {
+        guard let connection, connection.hasSession else {
+            throw CommandError.noSession
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !connection.inputReady {
+            try Task.checkCancellation()
+            guard connection.hasSession else { throw CommandError.noSession }
+            guard ContinuousClock.now < deadline else {
+                throw CommandError.inputNotReady
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     // MARK: - DeviceController
@@ -249,10 +278,14 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
 
     func openApp(bundleId: String) async throws {
         guard let connection, connection.hasSession else {
-            throw CommandError.deviceUnavailable
+            throw CommandError.noSession
         }
         if bundleId == Allowlist.springboard {
-            try await connection.send(.buttonTap(.home))
+            do { try await connection.send(.buttonTap(.home)) }
+            catch let issue as PhoneSetupIssue where issue == .inputUnavailable {
+                throw CommandError.inputNotReady
+            } catch is CancellationError { throw CancellationError() }
+            catch { throw CommandError.hidSendFailed }
             return
         }
         // Fixed targets only; the Rust side maps 1/2/3 to the allowlist
@@ -265,10 +298,10 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         default: throw CommandError.controlNotAllowedTarget
         }
         guard skydive_launch_available() else {
-            throw CommandError.deviceUnavailable
+            throw CommandError.hidSendFailed
         }
         let id = skydive_launch_begin(target)
-        guard id != 0 else { throw CommandError.deviceUnavailable }
+        guard id != 0 else { throw CommandError.hidSendFailed }
         defer { _ = skydive_launch_poll(id, true) }
         let deadline = ContinuousClock.now.advanced(by: .seconds(4))
         while ContinuousClock.now < deadline {
@@ -276,10 +309,10 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
             switch skydive_launch_poll(id, false) {
             case 1: return
             case 0: try await Task.sleep(for: .milliseconds(10))
-            default: throw CommandError.deviceUnavailable
+            default: throw CommandError.hidSendFailed
             }
         }
-        throw CommandError.deviceUnavailable
+        throw CommandError.hidSendFailed
     }
 
     // MARK: - Internals
@@ -290,36 +323,60 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
             return frame
         }
         guard connection?.hasSession == true else {
-            throw CommandError.deviceUnavailable
+            throw CommandError.noSession
         }
+        // Each waiter owns its timeout: one waiter's expiry must not
+        // kill another waiter's pending frame (sharing pusher vs tap).
+        let id = UUID()
         return try await withCheckedThrowingContinuation { cont in
-            frameWaiters.append(cont)
+            frameWaiters[id] = cont
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(3))
-                guard let self, !self.frameWaiters.isEmpty else { return }
-                self.resumeWaiters(throwing: CommandError.deviceUnavailable)
+                guard let self, let waiter = self.frameWaiters.removeValue(forKey: id)
+                else { return }
+                waiter.resume(throwing: CommandError.frameTimeout)
             }
         }
     }
 
     private func deliver(_ action: PhoneAction, settleVertical: Bool = false) async throws {
-        guard let connection, connection.hasSession, connection.inputReady else {
-            throw CommandError.deviceUnavailable
+        guard let connection, connection.hasSession else {
+            throw CommandError.noSession
+        }
+        guard connection.inputReady else {
+            throw CommandError.inputNotReady
         }
         let frame = try await freshFrame()
         let width = frame.image.width
         let height = frame.image.height
-        try await PhoneInputDelivery.deliver(action, settleVertical: settleVertical, contextIsValid: { [weak self] in
-            guard let self, let latest = self.latestFrame else { return false }
-            return latest.image.width == width && latest.image.height == height
-                && Date().timeIntervalSince(latest.metadata.receivedAt) <= 5
-        }, send: { [weak self] event in
-            guard let connection = self?.connection else {
-                throw CommandError.deviceUnavailable
+        do {
+            try await PhoneInputDelivery.deliver(action, settleVertical: settleVertical, contextIsValid: { [weak self] in
+                guard let self, let latest = self.latestFrame else { return false }
+                return latest.image.width == width && latest.image.height == height
+                    && Date().timeIntervalSince(latest.metadata.receivedAt) <= 5
+            }, send: { [weak self] event in
+                guard let connection = self?.connection, connection.hasSession else {
+                    throw CommandError.noSession
+                }
+                do {
+                    try await connection.send(
+                        CellUseRuntime.nativeCommand(event, width: width, height: height))
+                } catch let issue as PhoneSetupIssue where issue == .inputUnavailable {
+                    throw CommandError.inputNotReady
+                } catch let e as CommandError {
+                    throw e
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    throw CommandError.hidSendFailed
+                }
+            })
+        } catch let failure as PhoneInputDelivery.Failure {
+            switch failure {
+            case .contextChanged: throw CommandError.deliveryContextChanged
+            case .invalidAction: throw CommandError.invalidCommand
             }
-            try await connection.send(
-                CellUseRuntime.nativeCommand(event, width: width, height: height))
-        })
+        }
     }
 
     // MARK: - Home-screen icon calibration
