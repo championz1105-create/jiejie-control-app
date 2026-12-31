@@ -48,6 +48,14 @@ final class AppModel: ObservableObject {
         wss.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        // Pairing holds keep-alive on its own, so switching to Settings
+        // to enter the code does not suspend the pairing broadcast even
+        // with both gates off. Released when pairing ends and gates off.
+        bridge.onPairingChange = { [weak self] pairing in
+            guard let self else { return }
+            if pairing { keepAlive.start() }
+            else if !gates.anyOn { keepAlive.stop() }
+        }
         bridge.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -65,7 +73,7 @@ final class AppModel: ObservableObject {
             // is also off, and disconnect entirely if both are off.
             wss.sharingCut()
             bridge.clearFrame()
-            if !gates.anyOn {
+            if !gates.anyOn && !bridge.isPairing {
                 keepAlive.stop()
                 wss.disconnect()
                 bridge.disconnect()
@@ -82,7 +90,7 @@ final class AppModel: ObservableObject {
         } else {
             // Cut input immediately: cancel in-flight tap/swipe/type/open.
             wss.controlCut()
-            if !gates.anyOn {
+            if !gates.anyOn && !bridge.isPairing {
                 keepAlive.stop()
                 wss.disconnect()
                 bridge.disconnect()

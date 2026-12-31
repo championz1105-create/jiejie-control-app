@@ -35,6 +35,10 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     @Published private(set) var pairingCode: String?
     @Published private(set) var ready = false
     @Published private(set) var deviceChoices: [(id: String, name: String)] = []
+    @Published private(set) var isPairing = false
+    /// AppModel uses this to hold background keep-alive during pairing
+    /// independently of the sharing/control gates.
+    var onPairingChange: ((Bool) -> Void)?
 
     private var connection: CellUseConnection?
     private var latestFrame: RemoteDisplayFrame?
@@ -47,7 +51,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         do {
             let conn = try CellUseConnection(
                 configuration: .init(
-                    appName: "姐姐的手",
+                    appName: "JieJie",
                     pairingService: "com.jiejiecontrol.app.pairing"
                 ),
                 nativeSessions: try .deviceHubLive(probeScreenshots: true)
@@ -63,14 +67,25 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
 
     func connect() {
         prepareIfNeeded()
+        pairingCode = nil
         statusLine = "连着…"
         connection?.connect()
     }
 
     func pair() {
         prepareIfNeeded()
-        statusLine = "配对中，去设置-隐私与安全性-开发者模式选姐姐的手"
+        // Never show a stale code from a previous round: clear it before
+        // the new session emits its own code.
+        pairingCode = nil
+        setPairing(true)
+        statusLine = "配对中，去设置-隐私与安全性-开发者模式选 Pair with JieJie"
         connection?.pair()
+    }
+
+    private func setPairing(_ on: Bool) {
+        guard isPairing != on else { return }
+        isPairing = on
+        onPairingChange?(on)
     }
 
     func connect(deviceID: String) {
@@ -79,6 +94,8 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     }
 
     func disconnect() {
+        pairingCode = nil
+        setPairing(false)
         ready = false
         latestFrame = nil
         resumeWaiters(throwing: CommandError.deviceUnavailable)
@@ -96,14 +113,16 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     private func apply(_ state: PhoneConnectionState) {
         switch state {
         case .idle:
+            pairingCode = nil; setPairing(false)
             ready = false; statusLine = "手机还没连"
         case .startingTunnel:
             statusLine = "找手机中…（回环要开着）"
         case .pairingRequired:
+            pairingCode = nil; setPairing(false)
             ready = false; statusLine = "还没配对，点配对"
         case .pairing(let code):
             pairingCode = code
-            statusLine = "去设置-隐私与安全性-开发者模式，选姐姐的手输码"
+            statusLine = "去设置-隐私与安全性-开发者模式，选 Pair with JieJie 输码"
         case .chooseDevice(let devices):
             deviceChoices = devices.map { ($0.id, $0.name) }
             statusLine = "选一台手机"
@@ -112,10 +131,12 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         case .checkingReadiness:
             statusLine = "等画面和点按就绪…"
         case .ready:
-            ready = true; pairingCode = nil; statusLine = "手机连上了，能截图能点按"
+            ready = true; pairingCode = nil; setPairing(false); statusLine = "手机连上了，能截图能点按"
         case .needsAction(let issue):
+            pairingCode = nil; setPairing(false)
             ready = false; statusLine = Self.describe(issue)
         case .stopping:
+            pairingCode = nil; setPairing(false)
             ready = false; statusLine = "断开中…"
         }
     }
