@@ -181,6 +181,8 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         // per action; chunk longer strings, never replay a chunk.
         var rest = Substring(text)
         while !rest.isEmpty {
+            // Control cut mid-typing: stop before the next chunk.
+            try Task.checkCancellation()
             let chunk = String(rest.prefix(32))
             rest = rest.dropFirst(chunk.count)
             try await deliver(.typeText(chunk))

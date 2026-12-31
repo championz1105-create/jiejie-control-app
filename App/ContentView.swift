@@ -106,6 +106,15 @@ struct ContentView: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                     HStack {
+                        SecureField(model.hasWssToken ? "token 已存（重填覆盖）" : "云端 token",
+                                    text: $model.wssTokenText)
+                            .textFieldStyle(.roundedBorder)
+                        Button("存 token") { model.saveWssToken() }
+                    }
+                    Text("token 只存手机钥匙串，连接时带上；没存也能连，云端要自己验。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    HStack {
                         Text(model.wss.statusLine)
                             .foregroundStyle(.secondary)
                         Spacer()

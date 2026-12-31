@@ -27,6 +27,7 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(stateBoxURLText, forKey: StateBoxForeground.urlDefaultsKey) }
     }
     @Published var stateBoxKeyText = ""
+    @Published var wssTokenText = ""
     @Published var loopbackOK: Bool?
     @Published var checkingLoopback = false
 
@@ -78,10 +79,14 @@ final class AppModel: ObservableObject {
         gates.setControl(on)
         if on {
             keepAlive.start()
-        } else if !gates.anyOn {
-            keepAlive.stop()
-            wss.disconnect()
-            bridge.disconnect()
+        } else {
+            // Cut input immediately: cancel in-flight tap/swipe/type/open.
+            wss.controlCut()
+            if !gates.anyOn {
+                keepAlive.stop()
+                wss.disconnect()
+                bridge.disconnect()
+            }
         }
         wss.announceState()
         objectWillChange.send()
@@ -90,6 +95,7 @@ final class AppModel: ObservableObject {
     func stopAll() {
         gates.stopAll()
         wss.sharingCut()
+        wss.controlCut()
         bridge.clearFrame()
         keepAlive.stop()
         wss.disconnect()
@@ -107,6 +113,17 @@ final class AppModel: ObservableObject {
     }
 
     var hasStateBoxKey: Bool { KeychainStore.load(.stateBoxKey) != nil }
+
+    func saveWssToken() {
+        let token = wssTokenText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !token.isEmpty {
+            _ = KeychainStore.save(Data(token.utf8), for: .wssToken)
+            wssTokenText = ""
+        }
+        objectWillChange.send()
+    }
+
+    var hasWssToken: Bool { KeychainStore.load(.wssToken) != nil }
 
     func connect() {
         guard let url = URL(string: cloudURLText.trimmingCharacters(in: .whitespaces)) else {

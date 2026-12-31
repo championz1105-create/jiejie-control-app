@@ -8,7 +8,8 @@ import Foundation
 ///   refused. This is enforced in CommandExecutor before capture and
 ///   again after capture (frame dropped if the gate closed meanwhile).
 /// - control (red): off = every tap/swipe/type/open command is refused
-///   before it reaches the device layer.
+///   before it reaches the device layer, and in-flight input work is
+///   cancelled (see WSSClient.controlCut).
 ///
 /// Both start OFF on every launch. Turning one on never turns the other on.
 @MainActor
@@ -20,6 +21,10 @@ final class Gates: ObservableObject {
     /// started before the switch can tell its frame must be discarded.
     private(set) var sharingGeneration = 0
 
+    /// Bumped every time control is switched off, so any input command
+    /// that started before the switch is refused at the device layer.
+    private(set) var controlGeneration = 0
+
     var anyOn: Bool { sharingOn || controlOn }
 
     func setSharing(_ on: Bool) {
@@ -29,7 +34,9 @@ final class Gates: ObservableObject {
     }
 
     func setControl(_ on: Bool) {
+        guard on != controlOn else { return }
         controlOn = on
+        if !on { controlGeneration += 1 }
     }
 
     func stopAll() {

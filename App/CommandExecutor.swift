@@ -48,7 +48,7 @@ final class CommandExecutor {
         let generation = gates.sharingGeneration
 
         // Check 1: before capture.
-        let before = try await device.foregroundBundleId(maxAgeSeconds: 12)
+        let before = try await device.foregroundBundleId(maxAgeSeconds: 6)
         guard !Denylist.isForbidden(before) else { throw CommandError.forbiddenApp }
         // Screenshot whitelist: only the four allowlisted apps may be
         // viewed. Everything else is refused before capture.
@@ -63,7 +63,7 @@ final class CommandExecutor {
             png.resetBytes(in: 0..<png.count)
             throw CommandError.sharingOff
         }
-        let after = try await device.foregroundBundleId(maxAgeSeconds: 12)
+        let after = try await device.foregroundBundleId(maxAgeSeconds: 6)
         if Denylist.isForbidden(after) {
             png.resetBytes(in: 0..<png.count)
             throw CommandError.forbiddenApp
@@ -77,6 +77,7 @@ final class CommandExecutor {
 
     private func input(_ cmd: CloudCommand) async throws -> CommandResult {
         guard gates.controlOn else { throw CommandError.controlOff }
+        let generation = gates.controlGeneration
 
         if cmd.type == "open" {
             guard let target = cmd.bundleId, !target.isEmpty else { throw CommandError.invalidCommand }
@@ -94,7 +95,7 @@ final class CommandExecutor {
         // tap/swipe/type keep the full foreground check.
         var foreground: String? = nil
         if cmd.type != "open" {
-            let fg = try await device.foregroundBundleId(maxAgeSeconds: 12)
+            let fg = try await device.foregroundBundleId(maxAgeSeconds: 6)
             guard !Denylist.isForbidden(fg) else { throw CommandError.forbiddenApp }
             guard Allowlist.isControllable(fg) else { throw CommandError.controlNotAllowedApp }
             foreground = fg
@@ -103,11 +104,14 @@ final class CommandExecutor {
             // touching the device, so a switch into a non-allowlisted
             // or forbidden app in between cannot receive the input.
             guard gates.controlOn else { throw CommandError.controlOff }
-            let foregroundNow = try await device.foregroundBundleId(maxAgeSeconds: 12)
+            let foregroundNow = try await device.foregroundBundleId(maxAgeSeconds: 6)
             guard !Denylist.isForbidden(foregroundNow) else { throw CommandError.forbiddenApp }
             guard Allowlist.isControllable(foregroundNow) else { throw CommandError.controlNotAllowedApp }
         }
-        guard gates.controlOn else { throw CommandError.controlOff }
+        // Control switched off (or this task cancelled) while checking:
+        // the input must not reach the device layer at all.
+        guard gates.controlOn, gates.controlGeneration == generation,
+              !Task.isCancelled else { throw CommandError.controlOff }
 
         switch cmd.type {
         case "tap":

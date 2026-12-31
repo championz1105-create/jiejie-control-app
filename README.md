@@ -20,7 +20,7 @@ skydive-ios 骨架（`Vendor/skydive-ios/`，Apache-2.0，钉版
   主屏幕 Home 键；其他目标一律拒。
 - 前台识别：开发者服务栈认不出前台 App，靠现有 Shortcuts 心跳
   状态盒（`App/StateBoxForeground.swift`，URL 在 App 里填、钥匙
-  存钥匙串）。信号超过 12 秒或没填就拒绝截图和点按，不猜。
+  存钥匙串）。信号超过 6 秒或没填就拒绝截图和点按，不猜。
   截图同样只限抖音/X/小红书/主屏幕（白名单），其他 App 连看都不行；
   `open` 不要求前台在名单内，可从任意 App 打开名单内 App。
 - 诊断上传不接：上游默认记录器只在内存、uploader 直接报错、

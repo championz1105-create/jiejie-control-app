@@ -65,6 +65,16 @@ final class WSSClient: ObservableObject {
         send(StateEvent(type: "state", sharing: false, control: gates.controlOn))
     }
 
+    /// Control switched off: cancel in-flight input commands so no
+    /// tap/swipe/type/open can still land, and tell the cloud.
+    func controlCut() {
+        for (id, t) in inFlight where id.hasPrefix("cmd:") {
+            t.cancel()
+            inFlight.removeValue(forKey: id)
+        }
+        send(StateEvent(type: "state", sharing: gates.sharingOn, control: false))
+    }
+
     func announceState() {
         send(StateEvent(type: "state", sharing: gates.sharingOn, control: gates.controlOn))
     }
