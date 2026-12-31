@@ -53,20 +53,22 @@ final class WSSClient: ObservableObject {
         startFramePusher()
     }
 
-    /// Sharing frames: at most 1fps, only while the blue gate is on,
-    /// only when the picture changed. The cloud keeps just the newest
-    /// frame; sister fetches on demand (token only when she looks).
+    /// Sharing frames: at most 4fps, only while the blue gate is on,
+    /// only when the picture changed (static dedupe in the device
+    /// layer). The cloud keeps just the newest frame; sister fetches
+    /// on demand, so a higher push rate costs bandwidth, not token,
+    /// and the newest frame is at most ~250ms behind the screen.
     private func startFramePusher() {
         frameTask?.cancel()
         frameTask = Task { [weak self] in
             var tick = 0
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .milliseconds(250))
                 guard let self, self.task != nil else { return }
                 tick += 1
-                // Diagnostics heartbeat: inputReady/ready/frame age, so
-                // sister side sees readiness drop/recover without guessing.
-                if tick % 5 == 0 { self.announceState() }
+                // Diagnostics heartbeat every ~5s: inputReady/ready/
+                // frame age, so sister side sees readiness drop/recover.
+                if tick % 20 == 0 { self.announceState() }
                 guard self.gates.sharingOn else { continue }
                 if let frame = await self.executor.nextSharingFrame() {
                     // Re-check the gate after capture: a cut during

@@ -65,7 +65,27 @@ enum StateBoxForeground {
         "home": Allowlist.springboard,
     ]
 
-    static func currentBundleId(maxAgeSeconds: Double) async throws -> String {
+    // Short-lived verdict cache: the heartbeat only changes every ~5s,
+    // so re-fetching the box several times a second (frame pusher +
+    // tap path) adds latency without new evidence. A cached verdict is
+    // reused for at most 0.7s and only while its underlying verify
+    // timestamp is still inside the caller's freshness budget, so the
+    // fail-closed budgets below are unchanged. After-capture frame
+    // checks bypass the cache (allowCache=false) to catch a switch
+    // that landed during encode.
+    private struct CachedVerdict { let bundleId: String; let verifyAt: Date; let fetchedAt: Date }
+    private static var cached: CachedVerdict?
+    private static let cacheLock = NSLock()
+
+    static func currentBundleId(maxAgeSeconds: Double,
+                                allowCache: Bool = true) async throws -> String {
+        if allowCache {
+            cacheLock.lock(); let hit = cached; cacheLock.unlock()
+            if let hit, Date().timeIntervalSince(hit.fetchedAt) <= 0.7,
+               Date().timeIntervalSince(hit.verifyAt) <= maxAgeSeconds {
+                return hit.bundleId
+            }
+        }
         guard let urlText = UserDefaults.standard.string(forKey: urlDefaultsKey),
               let base = URL(string: urlText.trimmingCharacters(in: .whitespaces)),
               base.scheme == "https",
@@ -77,7 +97,8 @@ enum StateBoxForeground {
             ? base : base.appendingPathComponent("state")
         var request = URLRequest(url: stateURL)
         request.setValue(key, forHTTPHeaderField: "x-jiejie-key")
-        request.timeoutInterval = 5
+        request.timeoutInterval = 3
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         let data: Data
         let response: URLResponse
         do {
@@ -100,21 +121,41 @@ enum StateBoxForeground {
             throw CommandError.foregroundStale
         }
 
+        let bundleId: String
         if let rawName = obj["last_verify_app"] as? String {
             let name = rawName.trimmingCharacters(in: .whitespaces)
-            if !name.isEmpty {
-                if let bundleId = nameToBundleId[name] { return bundleId }
-                let lowered = name.lowercased()
-                if let bundleId = nameToBundleId.first(where: {
-                    $0.key.lowercased() == lowered
-                })?.value { return bundleId }
-                return "viewonly.unknown"
+            if name.isEmpty {
+                // Empty current-app name = home screen (see null case).
+                bundleId = Allowlist.springboard
+            } else if let mapped = nameToBundleId[name] {
+                bundleId = mapped
+            } else if let mapped = nameToBundleId.first(where: {
+                $0.key.lowercased() == name.lowercased()
+            })?.value {
+                bundleId = mapped
+            } else {
+                bundleId = "viewonly.unknown"
             }
+        } else if obj.keys.contains("last_verify_app"),
+                  obj["last_verify_app"] is NSNull {
+            // Shortcuts Get Current App reports null on the home
+            // screen (SpringBoard is not an app); the heartbeat keeps
+            // posting fresh null verifies there. A FRESH null (age
+            // checked above) is therefore SpringBoard. This does not
+            // widen control: home taps still require a calibrated
+            // Douyin/X/Xiaohongshu icon rect + fingerprint match, home
+            // swipes are horizontal-mid-screen only, typing is refused.
+            bundleId = Allowlist.springboard
+        } else if let code = obj["app"] as? String,
+                  let mapped = codeToBundleId[code] {
+            bundleId = mapped
+        } else {
+            throw CommandError.foregroundUnknown
         }
-        if let code = obj["app"] as? String, let bundleId = codeToBundleId[code] {
-            return bundleId
-        }
-        throw CommandError.foregroundUnknown
+        cacheLock.lock()
+        cached = CachedVerdict(bundleId: bundleId, verifyAt: verifyAt, fetchedAt: Date())
+        cacheLock.unlock()
+        return bundleId
     }
 
     /// 查岗刷新: if the signal is stale, poll the box briefly for the
@@ -131,7 +172,7 @@ enum StateBoxForeground {
                 return try await currentBundleId(maxAgeSeconds: maxAgeSeconds)
             } catch CommandError.foregroundStale {
                 if Date() >= deadline { throw CommandError.foregroundStale }
-                try await Task.sleep(for: .milliseconds(500))
+                try await Task.sleep(for: .milliseconds(200))
             }
         }
     }

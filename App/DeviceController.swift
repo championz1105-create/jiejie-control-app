@@ -16,6 +16,8 @@ protocol DeviceController: AnyObject {
     /// Like above, but polls briefly for the next heartbeat when stale
     /// （查岗刷新）. Still fails closed on timeout.
     func foregroundBundleIdFresh(maxAgeSeconds: Double) async throws -> String
+    /// Single uncached fetch (after-capture switch check for frames).
+    func foregroundBundleIdUncached(maxAgeSeconds: Double) async throws -> String
     /// Screenshot bytes. full=false: 0.5x JPEG q0.85 (clear, small, fast).
     /// full=true: original-size PNG (read small text).
     func screenshot(full: Bool) async throws -> (data: Data, isJPEG: Bool)
@@ -44,6 +46,7 @@ protocol DeviceController: AnyObject {
 final class UnavailableDeviceController: DeviceController {
     func foregroundBundleId(maxAgeSeconds: Double) async throws -> String { throw CommandError.deviceUnavailable }
     func foregroundBundleIdFresh(maxAgeSeconds: Double) async throws -> String { throw CommandError.deviceUnavailable }
+    func foregroundBundleIdUncached(maxAgeSeconds: Double) async throws -> String { throw CommandError.deviceUnavailable }
     func screenshot(full: Bool) async throws -> (data: Data, isJPEG: Bool) { throw CommandError.deviceUnavailable }
     func changedFrameJPEG() async throws -> Data? { throw CommandError.deviceUnavailable }
     func tap(x: Double, y: Double) async throws { throw CommandError.deviceUnavailable }

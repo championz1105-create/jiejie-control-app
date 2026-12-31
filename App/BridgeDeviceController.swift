@@ -217,6 +217,11 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         try await StateBoxForeground.waitForFresh(maxAgeSeconds: maxAgeSeconds)
     }
 
+    func foregroundBundleIdUncached(maxAgeSeconds: Double) async throws -> String {
+        try await StateBoxForeground.currentBundleId(maxAgeSeconds: maxAgeSeconds,
+                                                     allowCache: false)
+    }
+
     func screenshot(full: Bool) async throws -> (data: Data, isJPEG: Bool) {
         let frame = try await freshFrame()
         if full {
@@ -241,7 +246,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
             throw CommandError.deviceUnavailable
         }
         if let last = lastPushedFingerprint,
-           Self.meanAbsDiff(last, print) < 3 {
+           Self.meanAbsDiff(last, print) < 1.5 {
             return nil
         }
         guard let jpeg = Self.encodeScaledJPEG(frame) else {
@@ -449,7 +454,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
                 data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)
         else { return nil }
         let options: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: 0.85
+            kCGImageDestinationLossyCompressionQuality: 0.88
         ]
         CGImageDestinationAddImage(destination, scaled, options as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
