@@ -11,15 +11,27 @@ enum LoopbackProbe {
         let nonce = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
         return await withCheckedContinuation { continuation in
             let queue = DispatchQueue(label: "loopback-probe")
-            var finished = false
-            func finish(_ ok: Bool, listener: NWListener?, conn: NWConnection?) {
-                queue.async {
-                    guard !finished else { return }
-                    finished = true
-                    conn?.cancel()
-                    listener?.cancel()
-                    continuation.resume(returning: ok)
+            final class FinishBox: @unchecked Sendable {
+                var finished = false
+                let queue: DispatchQueue
+                let continuation: CheckedContinuation<Bool, Never>
+                init(queue: DispatchQueue, continuation: CheckedContinuation<Bool, Never>) {
+                    self.queue = queue
+                    self.continuation = continuation
                 }
+                func finish(_ ok: Bool, listener: NWListener?, conn: NWConnection?) {
+                    queue.async { [self] in
+                        guard !finished else { return }
+                        finished = true
+                        conn?.cancel()
+                        listener?.cancel()
+                        continuation.resume(returning: ok)
+                    }
+                }
+            }
+            let box = FinishBox(queue: queue, continuation: continuation)
+            let finish: @Sendable (Bool, NWListener?, NWConnection?) -> Void = { ok, listener, conn in
+                box.finish(ok, listener: listener, conn: conn)
             }
             do {
                 let listener = try NWListener(using: .tcp)
@@ -39,23 +51,23 @@ enum LoopbackProbe {
                         case .ready:
                             conn.send(content: nonce, completion: .contentProcessed { _ in
                                 conn.receive(minimumIncompleteLength: 16, maximumLength: 64) { data, _, _, _ in
-                                    finish(data == nonce, listener: listener, conn: conn)
+                                    finish(data == nonce, listener, conn)
                                 }
                             })
                         case .failed, .cancelled:
-                            finish(false, listener: listener, conn: conn)
+                            finish(false, listener, conn)
                         default:
                             break
                         }
                     }
                     conn.start(queue: queue)
                     queue.asyncAfter(deadline: .now() + timeoutSeconds) {
-                        finish(false, listener: listener, conn: conn)
+                        finish(false, listener, conn)
                     }
                 }
                 listener.start(queue: queue)
                 queue.asyncAfter(deadline: .now() + timeoutSeconds + 1) {
-                    finish(false, listener: listener, conn: nil)
+                    finish(false, listener, nil)
                 }
             } catch {
                 continuation.resume(returning: false)
