@@ -71,25 +71,34 @@ enum StateBoxForeground {
               base.scheme == "https",
               let keyData = KeychainStore.load(.stateBoxKey),
               let key = String(data: keyData, encoding: .utf8), !key.isEmpty
-        else { throw CommandError.deviceUnavailable }
+        else { throw CommandError.stateBoxUnconfigured }
 
         let stateURL = base.lastPathComponent == "state"
             ? base : base.appendingPathComponent("state")
         var request = URLRequest(url: stateURL)
         request.setValue(key, forHTTPHeaderField: "x-jiejie-key")
         request.timeoutInterval = 5
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw CommandError.stateBoxUnreachable
+        }
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { throw CommandError.deviceUnavailable }
+        else { throw CommandError.stateBoxUnreachable }
 
         // Freshness: last verify timestamp must be within the budget.
         // Control passes a tight budget (heartbeat is 5s in the three
         // controllable apps); screenshots a looser one (Bark verify).
-        guard let verifyAt = parseDate(obj["last_verify_at"]),
-              Date().timeIntervalSince(verifyAt) <= maxAgeSeconds,
-              Date().timeIntervalSince(verifyAt) >= -60
-        else { throw CommandError.deviceUnavailable }
+        guard let verifyAt = parseDate(obj["last_verify_at"]) else {
+            throw CommandError.foregroundUnknown
+        }
+        let age = Date().timeIntervalSince(verifyAt)
+        guard age <= maxAgeSeconds, age >= -60 else {
+            throw CommandError.foregroundStale
+        }
 
         if let rawName = obj["last_verify_app"] as? String {
             let name = rawName.trimmingCharacters(in: .whitespaces)
@@ -105,7 +114,26 @@ enum StateBoxForeground {
         if let code = obj["app"] as? String, let bundleId = codeToBundleId[code] {
             return bundleId
         }
-        throw CommandError.deviceUnavailable
+        throw CommandError.foregroundUnknown
+    }
+
+    /// 查岗刷新: if the signal is stale, poll the box briefly for the
+    /// next 5s heartbeat instead of refusing immediately. Only a
+    /// genuinely fresh signal returns; timeout still fails closed.
+    /// Unconfigured / unreachable / forbidden-name results are not
+    /// retried into a pass: stale is the only retryable failure, and
+    /// every poll re-checks the full freshness budget.
+    static func waitForFresh(maxAgeSeconds: Double,
+                             timeoutSeconds: Double = 6) async throws -> String {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while true {
+            do {
+                return try await currentBundleId(maxAgeSeconds: maxAgeSeconds)
+            } catch CommandError.foregroundStale {
+                if Date() >= deadline { throw CommandError.foregroundStale }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+        }
     }
 
     private static func parseDate(_ value: Any?) -> Date? {

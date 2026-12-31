@@ -43,6 +43,9 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     private var connection: CellUseConnection?
     private var latestFrame: RemoteDisplayFrame?
     private var frameWaiters: [CheckedContinuation<RemoteDisplayFrame, Error>] = []
+    /// Fingerprint of the last pushed sharing frame (static dedupe).
+    private var lastPushedFingerprint: [UInt8]?
+    private static let homeIconsDefaultsKey = "home-icons-v1"
 
     // MARK: - Connection lifecycle (driven from the UI, never from cloud)
 
@@ -107,6 +110,7 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     /// before the cut can be uploaded afterwards.
     func clearFrame() {
         latestFrame = nil
+        lastPushedFingerprint = nil
         resumeWaiters(throwing: CommandError.sharingOff)
     }
 
@@ -180,12 +184,42 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         try await StateBoxForeground.currentBundleId(maxAgeSeconds: maxAgeSeconds)
     }
 
-    func screenshotPNG() async throws -> Data {
+    func foregroundBundleIdFresh(maxAgeSeconds: Double) async throws -> String {
+        try await StateBoxForeground.waitForFresh(maxAgeSeconds: maxAgeSeconds)
+    }
+
+    func screenshot(full: Bool) async throws -> (data: Data, isJPEG: Bool) {
         let frame = try await freshFrame()
-        guard let png = Self.encodePNG(frame) else {
+        if full {
+            guard let png = Self.encodePNG(frame) else {
+                throw CommandError.deviceUnavailable
+            }
+            return (png, false)
+        }
+        guard let jpeg = Self.encodeScaledJPEG(frame) else {
             throw CommandError.deviceUnavailable
         }
-        return png
+        return (jpeg, true)
+    }
+
+    /// Scaled JPEG of the newest frame, nil when unchanged (static
+    /// dedupe by 16x16 luma fingerprint). Video pages change every
+    /// frame and pass through at the caller's 1fps cap; still pages
+    /// (home screen, paused video) are not re-pushed.
+    func changedFrameJPEG() async throws -> Data? {
+        let frame = try await freshFrame()
+        guard let print = Self.fingerprint(frame.image, side: 16) else {
+            throw CommandError.deviceUnavailable
+        }
+        if let last = lastPushedFingerprint,
+           Self.meanAbsDiff(last, print) < 3 {
+            return nil
+        }
+        guard let jpeg = Self.encodeScaledJPEG(frame) else {
+            throw CommandError.deviceUnavailable
+        }
+        lastPushedFingerprint = print
+        return jpeg
     }
 
     func tap(x: Double, y: Double) async throws {
@@ -193,8 +227,11 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
     }
 
     func swipe(x: Double, y: Double, x2: Double, y2: Double, durationMs: Int) async throws {
-        let duration = min(max(Double(durationMs) / 1000, 0.2), 1.0)
-        try await deliver(.swipe(fromX: x, fromY: y, toX: x2, toY: y2, duration: duration))
+        // Same 100...2000ms range CommandExecutor allows; no silent
+        // re-clamp to a different duration than the caller asked for.
+        let duration = min(max(Double(durationMs) / 1000, 0.1), 2.0)
+        try await deliver(.swipe(fromX: x, fromY: y, toX: x2, toY: y2, duration: duration),
+                          settleVertical: abs(y2 - y) > abs(x2 - x))
     }
 
     func typeText(_ text: String) async throws {
@@ -265,14 +302,14 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
         }
     }
 
-    private func deliver(_ action: PhoneAction) async throws {
+    private func deliver(_ action: PhoneAction, settleVertical: Bool = false) async throws {
         guard let connection, connection.hasSession, connection.inputReady else {
             throw CommandError.deviceUnavailable
         }
         let frame = try await freshFrame()
         let width = frame.image.width
         let height = frame.image.height
-        try await PhoneInputDelivery.deliver(action, contextIsValid: { [weak self] in
+        try await PhoneInputDelivery.deliver(action, settleVertical: settleVertical, contextIsValid: { [weak self] in
             guard let self, let latest = self.latestFrame else { return false }
             return latest.image.width == width && latest.image.height == height
                 && Date().timeIntervalSince(latest.metadata.receivedAt) <= 5
@@ -283,6 +320,123 @@ final class BridgeDeviceController: ObservableObject, DeviceController {
             try await connection.send(
                 CellUseRuntime.nativeCommand(event, width: width, height: height))
         })
+    }
+
+    // MARK: - Home-screen icon calibration
+
+    private struct StoredIcon: Codable {
+        let rect: IconRect
+        let fingerprint: Data  // 8x8 RGBA sample of the icon rect
+    }
+
+    func calibrateHomeIcons(_ icons: [IconRect]) async throws {
+        let allowed: Set<String> = [Allowlist.douyin, Allowlist.x, Allowlist.xiaohongshu]
+        guard !icons.isEmpty, icons.count <= 3,
+              icons.allSatisfy({ allowed.contains($0.bundleId)
+                  && (0...1).contains($0.x) && (0...1).contains($0.y)
+                  && $0.w > 0.02 && $0.w < 0.4 && $0.h > 0.02 && $0.h < 0.4
+                  && $0.x + $0.w <= 1.01 && $0.y + $0.h <= 1.01 })
+        else { throw CommandError.invalidCoordinates }
+        let frame = try await freshFrame()
+        var stored: [StoredIcon] = []
+        for icon in icons {
+            guard let print = Self.rectFingerprint(frame.image, rect: icon) else {
+                throw CommandError.deviceUnavailable
+            }
+            stored.append(StoredIcon(rect: icon, fingerprint: Data(print)))
+        }
+        let data = try JSONEncoder().encode(stored)
+        UserDefaults.standard.set(data, forKey: Self.homeIconsDefaultsKey)
+    }
+
+    func verifyHomeIconTap(x: Double, y: Double) async throws -> String {
+        guard let data = UserDefaults.standard.data(forKey: Self.homeIconsDefaultsKey),
+              let stored = try? JSONDecoder().decode([StoredIcon].self, from: data),
+              !stored.isEmpty
+        else { throw CommandError.homeNotCalibrated }
+        // Tap must land well inside a calibrated rect (10% margin), so
+        // edge taps between icons never count as an icon tap.
+        guard let hit = stored.first(where: {
+            let r = $0.rect
+            return x >= r.x + r.w * 0.1 && x <= r.x + r.w * 0.9
+                && y >= r.y + r.h * 0.1 && y <= r.y + r.h * 0.9
+        }) else { throw CommandError.homeTapBlocked }
+        // Re-check a fresh frame: the icon must still look like itself
+        // (moved icons, different page, folder open -> mismatch, refuse).
+        let frame = try await freshFrame()
+        guard let now = Self.rectFingerprint(frame.image, rect: hit.rect),
+              Self.meanAbsDiff([UInt8](hit.fingerprint), now) < 22
+        else { throw CommandError.homeIconMismatch }
+        return hit.rect.bundleId
+    }
+
+    // MARK: - Image helpers
+
+    /// 0.5x JPEG q0.85: titles/icons/buttons stay clear, bytes drop
+    /// from ~1.7MB PNG to a few hundred KB. Full-size PNG remains
+    /// available via quality:"full" for small text.
+    private static func encodeScaledJPEG(_ frame: RemoteDisplayFrame) -> Data? {
+        let image = frame.image
+        let width = max(1, image.width / 2)
+        let height = max(1, image.height / 2)
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let scaled = context.makeImage() else { return nil }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+                data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.85
+        ]
+        CGImageDestinationAddImage(destination, scaled, options as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+
+    /// side x side luma fingerprint of the whole frame.
+    private static func fingerprint(_ image: CGImage, side: Int) -> [UInt8]? {
+        sample(image, rect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
+               side: side)?.enumerated().compactMap { index, value in
+            index % 4 == 0 ? value : nil
+        }
+    }
+
+    /// 8x8 RGBA fingerprint of a normalized rect.
+    private static func rectFingerprint(_ image: CGImage, rect: IconRect) -> [UInt8]? {
+        let pixelRect = CGRect(
+            x: rect.x * Double(image.width), y: rect.y * Double(image.height),
+            width: rect.w * Double(image.width), height: rect.h * Double(image.height))
+        return sample(image, rect: pixelRect, side: 8)
+    }
+
+    private static func sample(_ image: CGImage, rect: CGRect, side: Int) -> [UInt8]? {
+        guard let cropped = image.cropping(to: rect) else { return nil }
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let ok = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: side, height: side,
+                bitsPerComponent: 8, bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.interpolationQuality = .medium
+            context.draw(cropped, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        return ok ? pixels : nil
+    }
+
+    private static func meanAbsDiff(_ a: [UInt8], _ b: [UInt8]) -> Double {
+        guard a.count == b.count, !a.isEmpty else { return .infinity }
+        var total = 0
+        for i in a.indices { total += abs(Int(a[i]) - Int(b[i])) }
+        return Double(total) / Double(a.count)
     }
 
     private static func encodePNG(_ frame: RemoteDisplayFrame) -> Data? {

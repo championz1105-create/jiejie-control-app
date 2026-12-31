@@ -3,19 +3,29 @@ import Foundation
 /// Wire protocol between this app and our own cloud endpoint (WSS, JSON text frames).
 ///
 /// Cloud -> app:
-///   {"id":"1","type":"screenshot"}
+///   {"id":"1","type":"screenshot"}                      scaled JPEG (default)
+///   {"id":"1","type":"screenshot","quality":"full"}     original-size PNG
 ///   {"id":"2","type":"tap","x":0.5,"y":0.5}
 ///   {"id":"3","type":"swipe","x":0.5,"y":0.8,"x2":0.5,"y2":0.3,"durationMs":400}
 ///   {"id":"4","type":"type","text":"hello"}
 ///   {"id":"5","type":"open","bundleId":"com.ss.iphone.ugc.Aweme"}
+///   {"id":"6","type":"calibrate","icons":[{bundleId,x,y,w,h}...]}
+///        home-screen icon rects (normalized) for Douyin/X/Xiaohongshu only;
+///        the app fingerprints each rect from the current frame and later
+///        refuses home-screen taps anywhere else (and cuts control).
 ///
 /// App -> cloud:
-///   {"id":"1","type":"result","ok":true,"foregroundBundleId":"...","screenshotPNGBase64":"..."}
+///   {"id":"1","type":"result","ok":true,"foregroundBundleId":"...",
+///    "screenshotJPEGBase64":"..."}   (or screenshotPNGBase64 for full)
 ///   {"id":"2","type":"result","ok":false,"error":"control_off"}
+///   {"type":"frame","foregroundBundleId":"...","screenshotJPEGBase64":"..."}
+///        pushed at most 1fps while sharing is on, only when the picture
+///        changed; the cloud keeps only the newest frame and sister
+///        fetches it on demand, so frames do not burn tokens by existing.
 ///   {"type":"state","sharing":true,"control":false}
-///   {"type":"hello","protocol":1,"sharing":false,"control":false}
+///   {"type":"hello","protocol":2,"sharing":false,"control":false}
 ///
-/// Coordinates are normalized [0,1), origin top-left.
+/// Coordinates are normalized [0,1], origin top-left.
 struct CloudCommand: Decodable, Sendable {
     let id: String
     let type: String
@@ -26,6 +36,18 @@ struct CloudCommand: Decodable, Sendable {
     let durationMs: Int?
     let text: String?
     let bundleId: String?
+    /// "full" = original-size PNG; anything else = 0.5x JPEG q0.85.
+    let quality: String?
+    let icons: [IconRect]?
+}
+
+/// One calibrated home-screen icon rectangle, normalized coordinates.
+struct IconRect: Codable, Sendable {
+    let bundleId: String
+    let x: Double
+    let y: Double
+    let w: Double
+    let h: Double
 }
 
 struct CommandResult: Encodable, Sendable {
@@ -35,15 +57,25 @@ struct CommandResult: Encodable, Sendable {
     let error: String?
     let foregroundBundleId: String?
     let screenshotPNGBase64: String?
+    let screenshotJPEGBase64: String?
 
     init(id: String, ok: Bool, error: String? = nil,
-         foregroundBundleId: String? = nil, screenshotPNG: Data? = nil) {
+         foregroundBundleId: String? = nil,
+         screenshotPNG: Data? = nil, screenshotJPEG: Data? = nil) {
         self.id = id
         self.ok = ok
         self.error = error
         self.foregroundBundleId = foregroundBundleId
         self.screenshotPNGBase64 = screenshotPNG?.base64EncodedString()
+        self.screenshotJPEGBase64 = screenshotJPEG?.base64EncodedString()
     }
+}
+
+/// One pushed sharing frame (newest only in the cloud).
+struct FrameEvent: Encodable, Sendable {
+    let type: String = "frame"
+    let foregroundBundleId: String
+    let screenshotJPEGBase64: String
 }
 
 struct StateEvent: Encodable, Sendable {
@@ -78,4 +110,14 @@ enum CommandError: String, Error, Sendable {
     case invalidText = "invalid_text"
     case deviceUnavailable = "device_unavailable"
     case cancelled = "cancelled"
+    // Distinct foreground-signal failures (were all device_unavailable):
+    case stateBoxUnconfigured = "statebox_unconfigured"
+    case stateBoxUnreachable = "statebox_unreachable"
+    case foregroundStale = "foreground_stale"
+    case foregroundUnknown = "foreground_unknown"
+    // Home-screen icon gate:
+    case homeNotCalibrated = "home_not_calibrated"
+    case homeTapBlocked = "home_tap_blocked"
+    case homeIconMismatch = "home_icon_mismatch"
+    case homeSwipeBlocked = "home_swipe_blocked"
 }

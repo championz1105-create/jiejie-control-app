@@ -11,6 +11,7 @@ final class WSSClient: ObservableObject {
 
     private var task: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
+    private var frameTask: Task<Void, Never>?
     private var inFlight: [String: Task<Void, Never>] = [:]
     private let executor: CommandExecutor
     private let gates: Gates
@@ -38,8 +39,29 @@ final class WSSClient: ObservableObject {
         ws.resume()
         connected = true
         statusLine = "已连接 \(url.host ?? "")"
-        send(StateEvent(type: "hello", sharing: gates.sharingOn, control: gates.controlOn, protocol: 1))
+        send(StateEvent(type: "hello", sharing: gates.sharingOn, control: gates.controlOn, protocol: 2))
         receiveTask = Task { [weak self] in await self?.receiveLoop() }
+        startFramePusher()
+    }
+
+    /// Sharing frames: at most 1fps, only while the blue gate is on,
+    /// only when the picture changed. The cloud keeps just the newest
+    /// frame; sister fetches on demand (token only when she looks).
+    private func startFramePusher() {
+        frameTask?.cancel()
+        frameTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, self.task != nil else { return }
+                guard self.gates.sharingOn else { continue }
+                if let frame = await self.executor.nextSharingFrame() {
+                    // Re-check the gate after capture: a cut during
+                    // capture must not let this frame out.
+                    guard self.gates.sharingOn else { continue }
+                    self.send(frame)
+                }
+            }
+        }
     }
 
     /// Full disconnect: socket closed, in-flight commands cancelled.
@@ -47,6 +69,8 @@ final class WSSClient: ObservableObject {
     func disconnect() {
         receiveTask?.cancel()
         receiveTask = nil
+        frameTask?.cancel()
+        frameTask = nil
         for (_, t) in inFlight { t.cancel() }
         inFlight.removeAll()
         task?.cancel(with: .goingAway, reason: nil)
@@ -87,7 +111,8 @@ final class WSSClient: ObservableObject {
                       let data = text.data(using: .utf8),
                       let cmd = try? JSONDecoder().decode(CloudCommand.self, from: data)
                 else { continue }
-                let key = (cmd.type == "screenshot" ? "shot:" : "cmd:") + cmd.id
+                let key = (cmd.type == "screenshot" || cmd.type == "calibrate"
+                    ? "shot:" : "cmd:") + cmd.id
                 inFlight[key] = Task { [weak self] in
                     guard let self else { return }
                     let result = await self.executor.execute(cmd)

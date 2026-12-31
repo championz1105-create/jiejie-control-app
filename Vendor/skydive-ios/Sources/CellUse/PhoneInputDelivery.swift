@@ -33,12 +33,16 @@ public enum PhoneInputEvent: Sendable, Equatable {
             case let .swipe(x, y, endX, endY, duration):
                 try await send(.touch(x: x, y: y, phase: .began))
                 let settle = settleVertical && abs(endY - y) > abs(endX - x)
-                let steps = 12
+                // 28 steps, ease-out cubic for every swipe: fast start,
+                // steady landing, like a real finger. Vertical swipes
+                // additionally settle (hold, then release) so Douyin
+                // does not bounce back to the previous video.
+                let steps = 28
                 for index in 1...steps {
                     try await sleep(duration / Double(steps))
                     try check()
                     let t = Double(index) / Double(steps)
-                    let fraction = settle ? t * (2 - t) : t
+                    let fraction = 1 - pow(1 - t, 3)
                     try await send(.touch(x: x + (endX - x) * fraction,
                                           y: y + (endY - y) * fraction,
                                           phase: index == steps && !settle ? .ended : .moved))
